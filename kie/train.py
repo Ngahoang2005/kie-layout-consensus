@@ -16,7 +16,7 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 from .data import collate, encode, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .model import build_model, consensus_loss, consensus_predict, view_logits
-from .views import VIEWS
+from .views import TRAIN_ONLY_VIEWS, VIEWS
 
 # "a+b" means the views are combined by consensus_predict.
 EVAL_SETTINGS = ("segment", "word", "line", "noisy", "word+line", "segment+word", "segment+word+line")
@@ -75,6 +75,8 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     out = {}
     for setting in settings:
         views, counts = setting.split("+"), []
+        if set(views) & set(TRAIN_ONLY_VIEWS):
+            raise ValueError(f"{setting}: a view built from labels cannot be tested on")
         for draw in range(noise_draws if "noisy" in views else 1):
             rng = random.Random(1000 + draw)
             for it in items:

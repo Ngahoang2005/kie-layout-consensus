@@ -8,7 +8,8 @@ from transformers import LayoutLMv3Config, LayoutLMv3ForTokenClassification
 from kie.data import collate, encode
 from kie.metric import decode, doc_counts, scores
 from kie.model import consensus_loss, consensus_predict, extend_positions, view_logits
-from kie.views import VIEWS, build_view, line_view
+from kie.train import evaluate
+from kie.views import VIEWS, build_view, line_view, recut
 
 LABELS = ["O", "B-question", "I-question", "B-answer", "I-answer"]
 
@@ -143,3 +144,22 @@ def test_one_step_gives_gradients(lam):
     consensus_loss(view_logits(m, b), b["labels"], lam)[0].backward()
     assert m.classifier.weight.grad is not None if hasattr(m.classifier, "weight") else True
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in m.layoutlmv3.parameters())
+
+
+def test_recut_control_matches_counts_and_ignores_labels():
+    d, other = doc(), doc()
+    other["label_entities"] = []
+    old = [False, True, True]  # segment boundaries of doc()
+    for s in range(30):
+        a, b = recut(d, random.Random(s), True), recut(d, random.Random(s), False)
+        for new in (a, b):
+            assert new[1]  # the far column can never merge
+        count = lambda new: (sum(n and not o for n, o in zip(new, old)), sum(o and not n for n, o in zip(new, old)))
+        assert count(a) == count(b)
+    assert {tuple(recut(d, random.Random(s), True)) for s in range(30)} == {(x, True, y) for x in (False, True) for y in (False, True)}
+    assert recut(other, random.Random(0), True) == old
+
+
+def test_views_built_from_labels_cannot_be_tested_on():
+    with pytest.raises(ValueError):
+        evaluate(tiny_model(), [], LABELS, 1, torch.device("cpu"), settings=["segment+boundary"])

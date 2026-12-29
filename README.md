@@ -15,6 +15,8 @@ scripts/run_ablation.sh runs/test                 # then once on the test set
 python scripts/summarize.py runs/test
 ```
 
+`RUNS=boundary scripts/run_ablation.sh ...` runs the training-only re-cut views and their label-free control.
+
 The first run downloads `microsoft/layoutlmv3-base` from Hugging Face.
 
 ### On Kaggle

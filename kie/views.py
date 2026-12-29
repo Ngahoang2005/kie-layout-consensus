@@ -9,11 +9,19 @@ word     the word's own box ("generalization" input of Zhang et al., EACL 2026)
 line     box of a text line rebuilt from word boxes only, so it needs no
          segment annotation and is available at test time
 noisy    split, rotated and shifted segments (their "robustness" input)
+
+Two more views exist for training only:
+
+boundary         segments re-cut so that box edges say less about entity edges
+random_boundary  as many cuts and merges per page, placed without the labels
 """
 import math
 import random
 
-VIEWS = ("segment", "word", "line", "noisy")
+TEST_VIEWS = ("segment", "word", "line", "noisy")
+TRAIN_ONLY_VIEWS = ("boundary", "random_boundary")
+VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
+BOUNDARY_RATE = 0.5
 SEGMENT_FREE_VIEWS = ("word", "line")
 
 
@@ -89,7 +97,74 @@ def noisy_view(doc, rng=None):
     return out
 
 
-_BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view}
+def _gaps(doc):
+    """One entry per pair of consecutive words: (kind, has_boundary, can_merge).
+
+    kind is "inside" an entity, "edge" of an entity, or "outside" any entity.
+    can_merge is true for a segment boundary between close neighbours: next to
+    each other on a line, or stacked with less than one line height between them.
+    """
+    words = [(w, seg) for seg in doc["document"] for w in seg["words"]]
+    entity = {i: n for n, e in enumerate(doc["label_entities"]) for i in e["word_idx"]}
+    out = []
+    for (a, sa), (b, sb) in zip(words, words[1:]):
+        ea, eb = entity.get(a["id"]), entity.get(b["id"])
+        kind = "edge" if ea != eb else "outside" if ea is None else "inside"
+        cut = sa is not sb
+        A, B = sa["box"], sb["box"]
+        height = max(1, min(a["box"][3] - a["box"][1], b["box"][3] - b["box"][1]))
+        dx = max(A[0], B[0]) - min(A[2], B[2])  # negative when the ranges overlap
+        dy = max(A[1], B[1]) - min(A[3], B[3])
+        close = (dy < 0 and dx <= 3 * height) or (dx < 0 and dy <= height)
+        out.append((kind, cut, cut and close))
+    return out
+
+
+def recut(doc, rng, use_labels, rate=BOUNDARY_RATE):
+    """New boundary flag for every gap between consecutive words."""
+    gaps = _gaps(doc)
+    cuts = []
+    for kind, cut, can_merge in gaps:
+        if kind == "inside":
+            wanted = rng.random() < rate
+            cuts.append(wanted if can_merge or not cut else True)
+        elif kind == "edge" and can_merge:
+            cuts.append(rng.random() < rate)
+        else:
+            cuts.append(cut)
+    if use_labels:
+        return cuts
+    splits = sum(new and not old for new, (_, old, _) in zip(cuts, gaps))
+    merges = sum(old and not new for new, (_, old, _) in zip(cuts, gaps))
+    cuts = [old for _, old, _ in gaps]
+    for i in rng.sample([i for i, g in enumerate(gaps) if not g[1]], splits):
+        cuts[i] = True
+    for i in rng.sample([i for i, g in enumerate(gaps) if g[2]], merges):
+        cuts[i] = False
+    return cuts
+
+
+def _regroup(doc, cuts):
+    boxes, out, start = word_view(doc), [], 0
+    for i in range(1, len(boxes) + 1):
+        if i == len(boxes) or cuts[i - 1]:
+            box = union(boxes[start:i])
+            out += [list(box) for _ in range(i - start)]
+            start = i
+    return out
+
+
+def boundary_view(doc, rng=None):
+    """Uses entity labels, so it must never be used to build test inputs."""
+    return _regroup(doc, recut(doc, rng or random, True))
+
+
+def random_boundary_view(doc, rng=None):
+    return _regroup(doc, recut(doc, rng or random, False))
+
+
+_BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view,
+             "boundary": boundary_view, "random_boundary": random_boundary_view}
 
 
 def build_view(doc, name, rng=None):
