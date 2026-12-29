@@ -19,17 +19,11 @@ The first run downloads `microsoft/layoutlmv3-base` from Hugging Face.
 
 ### On Kaggle
 
-Turn on a GPU and Internet in the notebook settings, then:
-
-```python
-!git clone https://github.com/Ngahoang2005/kie-layout-consensus.git
-%cd kie-layout-consensus
-!scripts/get_data.sh
-!SEEDS="0" scripts/run_ablation.sh /kaggle/working/dev --holdout 30 --batch 2 --accum 4
-```
+[Open `notebooks/kaggle_dev.ipynb` in Kaggle](https://kaggle.com/kernels/welcome?src=https://github.com/Ngahoang2005/kie-layout-consensus/blob/main/notebooks/kaggle_dev.ipynb),
+check that a GPU and Internet are on, then choose Save Version, Save & Run All.
 
 Do not install `requirements.txt` there, because it could replace Kaggle's own PyTorch. `--batch 2 --accum 4`
-keeps the effective batch at 8 with less memory. Finished runs are skipped, so one seed per session works.
+keeps the effective batch at 8 with less memory. Results stay in the output of the saved version.
 Mixed precision falls back to float16 on GPUs without bfloat16.
 
 ## Scores
