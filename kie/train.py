@@ -1,0 +1,156 @@
+"""Train on one or more layout views, then test on every view.
+
+There is no checkpoint selection: the weights after the last step are tested.
+Tune with --holdout N, which tests on N pages taken from the training set.
+"""
+import argparse
+import json
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from transformers import AutoTokenizer, get_linear_schedule_with_warmup
+
+from .data import collate, encode, holdout_split, label_list, load_docs, load_image
+from .metric import decode, doc_counts, scores
+from .model import build_model, consensus_loss, consensus_predict, view_logits
+from .views import VIEWS
+
+# "a+b" means the views are combined by consensus_predict.
+EVAL_SETTINGS = ("segment", "word", "line", "noisy", "word+line", "segment+word", "segment+word+line")
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("--data", default="data/ROOR-Datasets/data")
+    p.add_argument("--model", default="microsoft/layoutlmv3-base")
+    p.add_argument("--out", required=True)
+    p.add_argument("--train_views", default="segment", help="comma list; repeat a view for the R-Drop control")
+    p.add_argument("--sample_one", action="store_true", help="draw one view per page and step (augmentation control)")
+    p.add_argument("--lam", type=float, default=0.0, help="weight of the consistency term")
+    p.add_argument("--steps", type=int, default=1000)
+    p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--accum", type=int, default=1)
+    p.add_argument("--lr", type=float, default=5e-5)
+    p.add_argument("--warmup", type=float, default=0.1)
+    p.add_argument("--max_len", type=int, default=1024)
+    p.add_argument("--holdout", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
+    p.add_argument("--noise_draws", type=int, default=5)
+    p.add_argument("--save_model", action="store_true")
+    a = p.parse_args(argv)
+    a.train_views = a.train_views.split(",")
+    unknown = set(a.train_views) - set(VIEWS)
+    if unknown:
+        p.error(f"unknown views: {sorted(unknown)}")
+    if a.lam and (a.sample_one or len(a.train_views) < 2):
+        p.error("--lam needs at least two views in the same step")
+    return a
+
+
+def to_device(batch, device):
+    return {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+
+
+def amp_dtype(device):
+    """bfloat16 where the GPU has it, else float16 (Kaggle's T4 and P100)."""
+    if device.type != "cuda":
+        return None
+    # Ampere is the first generation with native bfloat16; older cards only emulate it.
+    return torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16
+
+
+def autocast(device):
+    dtype = amp_dtype(device)
+    return torch.autocast(device.type, dtype=dtype or torch.bfloat16, enabled=dtype is not None)
+
+
+@torch.no_grad()
+def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5):
+    """Return {setting: [per-page counts]}. Noisy settings are pooled over draws."""
+    model.eval()
+    out = {}
+    for setting in settings:
+        views, counts = setting.split("+"), []
+        for draw in range(noise_draws if "noisy" in views else 1):
+            rng = random.Random(1000 + draw)
+            for it in items:
+                batch = to_device(collate([it], views, pad_id, rng), device)
+                with autocast(device):
+                    logits = view_logits(model, batch)
+                pred = consensus_predict(logits)[0].tolist()
+                n = len(it["ids"])
+                gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
+                counts.append(doc_counts(decode([labels[y] for y in pred[1:n]], offset=1), gold, it["multi"]))
+        out[setting] = counts
+    return out
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    labels = label_list(a.data)
+    tok = AutoTokenizer.from_pretrained(a.model, add_prefix_space=True)
+    # The document tokenizer wants boxes; its plain-text base class does not.
+    if "LayoutLMv3" in type(tok).__name__:
+        from transformers import RobertaTokenizerFast
+        tok = RobertaTokenizerFast.from_pretrained(a.model, add_prefix_space=True)
+
+    train, test = load_docs(a.data, "train"), load_docs(a.data, "val")
+    if a.holdout:
+        train, test = holdout_split(train, a.holdout)
+    if a.limit:
+        train, test = train[:a.limit], test[:a.limit]
+    prep = lambda docs: [dict(encode(d, tok, labels, a.max_len), image=load_image(a.data, d)) for d in docs]
+    train, test = prep(train), prep(test)
+
+    model = build_model(a.model, labels, a.max_len).to(device)
+    decay = [p for n, p in model.named_parameters() if p.ndim > 1]
+    rest = [p for n, p in model.named_parameters() if p.ndim <= 1]
+    opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": rest, "weight_decay": 0.0}], lr=a.lr)
+    sched = get_linear_schedule_with_warmup(opt, int(a.warmup * a.steps), a.steps)
+
+    scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype(device) == torch.float16)
+
+    rng, queue, start = random.Random(a.seed), [], time.time()
+    model.train()
+    for step in range(1, a.steps + 1):
+        for _ in range(a.accum):
+            if len(queue) < a.batch:
+                order = list(range(len(train)))
+                rng.shuffle(order)
+                queue += order
+            items = [train[queue.pop(0)] for _ in range(a.batch)]
+            views = [[rng.choice(a.train_views)] for _ in items] if a.sample_one else a.train_views
+            batch = to_device(collate(items, views, tok.pad_token_id, rng), device)
+            with autocast(device):
+                logits = view_logits(model, batch)
+            loss, ce, js = consensus_loss(logits, batch["labels"], a.lam)
+            scaler.scale(loss / a.accum).backward()
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        scaler.step(opt), scaler.update(), sched.step(), opt.zero_grad(set_to_none=True)
+        if step % 50 == 0 or step == 1 or step == a.steps:
+            print(f"step {step} ce {ce:.4f} js {js:.4f} {time.time() - start:.0f}s", flush=True)
+
+    train_seconds = round(time.time() - start)
+    peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
+    counts = evaluate(model, test, labels, tok.pad_token_id, device, noise_draws=a.noise_draws)
+    result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
+              "scores": {k: scores(c) for k, c in counts.items()}, "counts": counts}
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "result.json").write_text(json.dumps(result))
+    if a.save_model:
+        model.save_pretrained(out / "model")
+    for k, s in result["scores"].items():
+        print(f"{k:20s} F1 {s['f1']:.2f}  cross-segment recall {s['cross_segment_recall']:.2f}")
+    return result
+
+
+if __name__ == "__main__":
+    main()

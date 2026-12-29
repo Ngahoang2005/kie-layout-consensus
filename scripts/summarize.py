@@ -1,0 +1,56 @@
+"""Mean and standard deviation over seeds, and a paired bootstrap against controls."""
+import argparse
+import json
+import random
+import statistics as st
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from kie.metric import scores  # noqa: E402
+
+
+def bootstrap(a, b, setting, n=2000, seed=0):
+    """95% interval of F1(a) - F1(b), resampling test pages; seeds are pooled."""
+    seeds = sorted(set(a) & set(b))
+    pages = len(a[seeds[0]]["uids"])
+    by_page = lambda runs: [[c for s in seeds for c in runs[s]["counts"][setting][p::pages]] for p in range(pages)]
+    pa, pb, rng, diffs = by_page(a), by_page(b), random.Random(seed), []
+    for _ in range(n):
+        idx = [rng.randrange(pages) for _ in range(pages)]
+        f = lambda x: scores([c for i in idx for c in x[i]])["f1"]
+        diffs.append(f(pa) - f(pb))
+    diffs.sort()
+    return diffs[int(0.025 * n)], diffs[int(0.975 * n)]
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("root")
+    p.add_argument("--method", default="consensus")
+    a = p.parse_args()
+    runs = {}
+    for f in sorted(Path(a.root).glob("*/seed*/result.json")):
+        runs.setdefault(f.parts[-3], {})[f.parts[-2]] = json.loads(f.read_text())
+    if not runs:
+        sys.exit("no results found")
+    settings = list(next(iter(next(iter(runs.values())).values()))["scores"])
+    for key in ("f1", "cross_segment_recall"):
+        print(f"\n{key}, mean ± sd\n| run | seeds | " + " | ".join(settings) + " |\n|" + "---|" * (len(settings) + 2))
+        for name, by_seed in runs.items():
+            cells = []
+            for s in settings:
+                x = [r["scores"][s][key] for r in by_seed.values()]
+                cells.append(f"{st.mean(x):.2f}" + (f" ± {st.stdev(x):.2f}" if len(x) > 1 else ""))
+            print(f"| {name} | {len(by_seed)} | " + " | ".join(cells) + " |")
+    if a.method in runs:
+        print(f"\n95% interval of F1({a.method}) - F1(control), same setting")
+        for name in runs:
+            if name != a.method and set(runs[name]) & set(runs[a.method]):
+                for s in ("segment", "word", "noisy"):
+                    lo, hi = bootstrap(runs[a.method], runs[name], s)
+                    print(f"  vs {name:18s} {s:8s} [{lo:+.2f}, {hi:+.2f}]")
+
+
+if __name__ == "__main__":
+    main()

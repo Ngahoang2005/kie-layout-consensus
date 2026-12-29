@@ -1,0 +1,84 @@
+"""EC-FUNSD loading, in the JSON format of ROOR-Datasets."""
+import json
+import random
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+from .views import build_view
+
+
+def load_docs(root, split):
+    root = Path(root)
+    names = (root / f"data.{split}.txt").read_text().split()
+    return [json.loads((root / "jsons" / n).read_text()) for n in names]
+
+
+def label_list(root):
+    types = (Path(root) / "labels.txt").read_text().split()
+    return ["O"] + [f"{p}-{t}" for t in types for p in ("B", "I")]
+
+
+def holdout_split(docs, n, seed=0):
+    """Fixed dev pages taken from the training set, never from the test set."""
+    idx = sorted(range(len(docs)), key=lambda i: docs[i]["uid"])
+    random.Random(seed).shuffle(idx)
+    dev = set(idx[:n])
+    return [d for i, d in enumerate(docs) if i not in dev], [docs[i] for i in sorted(dev)]
+
+
+def encode(doc, tokenizer, labels, max_len):
+    """Tokenise once. Boxes are added per view by `boxes_for`."""
+    ids, word_of, span = [tokenizer.cls_token_id], [-1], {}
+    words = [w for seg in doc["document"] for w in seg["words"]]
+    seg_of = {w["id"]: s for s, seg in enumerate(doc["document"]) for w in seg["words"]}
+    for i, w in enumerate(words):
+        toks = tokenizer(w["text"], add_special_tokens=False)["input_ids"] or [tokenizer.unk_token_id]
+        span[w["id"]] = (len(ids), len(ids) + len(toks))
+        ids += toks
+        word_of += [i] * len(toks)
+    if len(ids) > max_len:
+        raise ValueError(f"{doc['uid']}: {len(ids)} tokens exceed max_len={max_len}")
+    y, multi = [0] * len(ids), set()
+    y[0] = -100
+    for e in doc["label_entities"]:
+        a = min(span[k][0] for k in e["word_idx"])
+        b = max(span[k][1] for k in e["word_idx"])
+        y[a:b] = [labels.index("I-" + e["label"])] * (b - a)
+        y[a] = labels.index("B-" + e["label"])
+        if len({seg_of[k] for k in e["word_idx"]}) > 1:
+            multi.add((e["label"], a, b))
+    return {"doc": doc, "ids": ids, "word_of": word_of, "labels": y, "multi": multi}
+
+
+def boxes_for(item, view, rng=None):
+    boxes = build_view(item["doc"], view, rng)
+    return [[0, 0, 0, 0] if w < 0 else boxes[w] for w in item["word_of"]]
+
+
+def load_image(root, doc, size=224):
+    img = Image.open(Path(root) / doc["img"]["fname"]).convert("RGB").resize((size, size), Image.BICUBIC)
+    return torch.from_numpy(np.asarray(img, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)
+
+
+def collate(items, views, pad_id, rng=None):
+    """Return inputs with bbox of shape (views, batch, length, 4).
+
+    `views` is one list for the whole batch, or one list per item.
+    """
+    if isinstance(views[0], str):
+        views = [views] * len(items)
+    n = max(len(it["ids"]) for it in items)
+    pad = lambda x, v: x + [v] * (n - len(x))
+    return {
+        "input_ids": torch.tensor([pad(it["ids"], pad_id) for it in items]),
+        "attention_mask": torch.tensor([pad([1] * len(it["ids"]), 0) for it in items]),
+        "labels": torch.tensor([pad(it["labels"], -100) for it in items]),
+        "pixel_values": torch.stack([it["image"] for it in items]),
+        "bbox": torch.tensor([
+            [pad(boxes_for(it, vs[k], rng), [0, 0, 0, 0]) for it, vs in zip(items, views)]
+            for k in range(len(views[0]))
+        ]),
+    }

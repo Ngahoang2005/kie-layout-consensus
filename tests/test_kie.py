@@ -1,0 +1,145 @@
+import math
+import random
+
+import pytest
+import torch
+from transformers import LayoutLMv3Config, LayoutLMv3ForTokenClassification
+
+from kie.data import collate, encode
+from kie.metric import decode, doc_counts, scores
+from kie.model import consensus_loss, consensus_predict, extend_positions, view_logits
+from kie.views import VIEWS, build_view, line_view
+
+LABELS = ["O", "B-question", "I-question", "B-answer", "I-answer"]
+
+
+class Tok:
+    cls_token_id, pad_token_id, unk_token_id = 0, 1, 3
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": [4 + ord(c) % 50 for c in text[:3]]}
+
+
+def doc():
+    w = lambda i, t, b: {"id": i, "text": t, "box": b}
+    return {
+        "uid": "x", "img": {"width": 500, "height": 1000, "fname": "x.png"},
+        "document": [
+            {"id": 0, "box": [10, 10, 90, 20], "words": [w(0, "Full", [10, 10, 48, 20]), w(1, "name", [52, 10, 90, 20])]},
+            {"id": 1, "box": [200, 10, 240, 20], "words": [w(2, "Ann", [200, 10, 240, 20])]},
+            {"id": 2, "box": [200, 30, 240, 40], "words": [w(3, "Lee", [200, 30, 240, 40])]},
+        ],
+        "label_entities": [
+            {"entity_id": 0, "label": "question", "word_idx": [0, 1]},
+            {"entity_id": 1, "label": "answer", "word_idx": [2, 3]},
+        ],
+    }
+
+
+def tiny_model(max_pos=16):
+    cfg = LayoutLMv3Config(vocab_size=60, hidden_size=24, num_hidden_layers=2, num_attention_heads=2, intermediate_size=32,
+                           coordinate_size=4, shape_size=4, max_position_embeddings=max_pos, max_2d_position_embeddings=1024,
+                           input_size=32, patch_size=16, num_labels=len(LABELS))
+    return LayoutLMv3ForTokenClassification(cfg)
+
+
+def item():
+    return dict(encode(doc(), Tok(), LABELS, 64), image=torch.zeros(3, 32, 32))
+
+
+def test_views_scale_and_line_grouping():
+    d = doc()
+    assert build_view(d, "segment")[0] == build_view(d, "segment")[1] == [20, 10, 180, 20]
+    assert build_view(d, "word")[0] == [20, 10, 96, 20]
+    # neighbours join; the far column and the next row do not
+    lines = line_view(d)
+    assert lines[0] == lines[1] == [10, 10, 90, 20]
+    assert lines[2] != lines[0] and lines[3] == [200, 30, 240, 40]
+
+
+def test_segment_free_views_ignore_segments():
+    a, b = doc(), doc()
+    for s in b["document"]:
+        s["box"] = [0, 0, 500, 1000]
+    for v in ("word", "line"):
+        assert build_view(a, v) == build_view(b, v)
+
+
+def test_noisy_view_is_seeded_and_valid():
+    d = doc()
+    assert build_view(d, "noisy", random.Random(1)) == build_view(d, "noisy", random.Random(1))
+    assert build_view(d, "noisy", random.Random(1)) != build_view(d, "noisy", random.Random(2))
+    for s in range(50):
+        assert all(0 <= x0 <= x1 <= 1000 and 0 <= y0 <= y1 <= 1000 for x0, y0, x1, y1 in build_view(d, "noisy", random.Random(s)))
+
+
+def test_encode_labels_round_trip():
+    it = item()
+    gold = decode([LABELS[y] for y in it["labels"][1:]], offset=1)
+    assert gold == {("question", 1, 7), ("answer", 7, 13)}
+    assert it["multi"] == {("answer", 7, 13)}
+
+
+def test_decode_rules():
+    assert decode(["I-a", "I-a", "O"]) == {("a", 0, 2)}
+    assert decode(["B-a", "B-a"]) == {("a", 0, 1), ("a", 1, 2)}
+    assert decode(["B-a", "I-b"]) == {("a", 0, 1), ("b", 1, 2)}
+
+
+def test_scores():
+    gold = {("a", 0, 1), ("a", 1, 2)}
+    assert scores([doc_counts(gold, gold, gold)])["f1"] == 100
+    assert scores([doc_counts({("a", 0, 1), ("a", 5, 6)}, gold, set())])["f1"] == pytest.approx(50)
+    assert scores([doc_counts(set(), gold)])["f1"] == 0
+
+
+def test_consensus_loss():
+    y = torch.tensor([[-100, 0, 1]])
+    a = torch.randn(1, 1, 3, 5)
+    _, _, js = consensus_loss(torch.cat([a, a]), y, 1.0)
+    assert js.abs() < 1e-6
+    far = torch.zeros(2, 1, 3, 5)
+    far[0, ..., 0] = far[1, ..., 1] = 50
+    total, ce, js = consensus_loss(far, y, 2.0)
+    assert js == pytest.approx(math.log(2), abs=1e-4) and total == pytest.approx((ce + 2 * js).item())
+    far[:, :, 0] = torch.randn(2, 1, 5) * 9  # ignored position
+    assert consensus_loss(far, y, 2.0)[0] == pytest.approx(total.item())
+
+
+def test_consensus_predict_follows_confident_view():
+    x = torch.zeros(2, 1, 1, 3)
+    x[0, ..., 1], x[1, ..., 2] = 5.0, 0.5
+    assert consensus_predict(x).item() == 1
+
+
+def test_padding_and_views_do_not_leak():
+    torch.manual_seed(0)
+    m, it = tiny_model().eval(), item()
+    long = dict(it, ids=it["ids"], labels=it["labels"])
+    short = dict(it, ids=it["ids"][:7], word_of=it["word_of"][:7], labels=it["labels"][:7])
+    with torch.no_grad():
+        both = view_logits(m, collate([long, short], ["segment", "word"], 1))
+        alone = view_logits(m, collate([short], ["word"], 1))
+    assert both.shape == (2, 2, 13, len(LABELS))
+    assert torch.allclose(both[1, 1, :7], alone[0, 0], atol=1e-5)
+    assert not torch.allclose(both[0, 0], both[1, 0], atol=1e-3)
+
+
+def test_extend_positions_keeps_old_outputs():
+    torch.manual_seed(0)
+    m, b = tiny_model().eval(), collate([item()], ["segment"], 1)
+    with torch.no_grad():
+        before = view_logits(m, b)
+        extend_positions(m, 40)
+        assert torch.allclose(before, view_logits(m, b), atol=1e-6)
+        long = item()
+        long["ids"], long["word_of"], long["labels"] = [long[k] * 3 for k in ("ids", "word_of", "labels")]
+        assert view_logits(m, collate([long], ["segment"], 1)).shape[2] == 39
+
+
+@pytest.mark.parametrize("lam", [0.0, 1.0])
+def test_one_step_gives_gradients(lam):
+    m, b = tiny_model(), collate([item()] * 2, list(VIEWS[:2]), 1)
+    consensus_loss(view_logits(m, b), b["labels"], lam)[0].backward()
+    assert m.classifier.weight.grad is not None if hasattr(m.classifier, "weight") else True
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in m.layoutlmv3.parameters())

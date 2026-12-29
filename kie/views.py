@@ -1,0 +1,102 @@
+"""Layout views: different box assignments for the same words.
+
+A view maps every word of a page to the box the model sees for it. Text, order
+and labels never change between views, so predictions can be compared token by
+token.
+
+segment  box of the annotated segment (standard fine-tuning input)
+word     the word's own box ("generalization" input of Zhang et al., EACL 2026)
+line     box of a text line rebuilt from word boxes only, so it needs no
+         segment annotation and is available at test time
+noisy    split, rotated and shifted segments (their "robustness" input)
+"""
+import math
+import random
+
+VIEWS = ("segment", "word", "line", "noisy")
+SEGMENT_FREE_VIEWS = ("word", "line")
+
+
+def union(boxes):
+    x0, y0, x1, y1 = zip(*boxes)
+    return [min(x0), min(y0), max(x1), max(y1)]
+
+
+def _words(doc):
+    return [w for seg in doc["document"] for w in seg["words"]]
+
+
+def segment_view(doc, rng=None):
+    return [list(seg["box"]) for seg in doc["document"] for _ in seg["words"]]
+
+
+def word_view(doc, rng=None):
+    return [list(w["box"]) for w in _words(doc)]
+
+
+def line_view(doc, rng=None, min_overlap=0.5, max_gap=1.0):
+    """Join horizontal neighbours that overlap vertically and sit close together.
+
+    max_gap is measured in units of the smaller word height.
+    """
+    boxes = word_view(doc)
+    lines = []  # each line is a list of word indices, left to right
+    for i in sorted(range(len(boxes)), key=lambda k: (boxes[k][0], boxes[k][1])):
+        x0, y0, _, y1 = boxes[i]
+        best, best_gap = None, None
+        for line in lines:
+            _, ly0, lx1, ly1 = boxes[line[-1]]
+            height = max(1, min(y1 - y0, ly1 - ly0))
+            overlap = (min(y1, ly1) - max(y0, ly0)) / height
+            gap = (x0 - lx1) / height
+            if overlap >= min_overlap and -1.0 <= gap <= max_gap:
+                if best is None or abs(gap) < best_gap:
+                    best, best_gap = line, abs(gap)
+        if best is None:
+            lines.append([i])
+        else:
+            best.append(i)
+    out = [None] * len(boxes)
+    for line in lines:
+        box = union([boxes[i] for i in line])
+        for i in line:
+            out[i] = list(box)
+    return out
+
+
+def noisy_view(doc, rng=None):
+    """Our reading of Appendix E of Zhang et al. (Findings of EACL 2026).
+
+    Segment lengths ~ Exp(0.1), counted here in words; rotation U(-5, 5) degrees
+    about the centre; each side shifted by N(0, U(5, 20)^2) pixels. The paper
+    does not state the unit of the split length.
+    """
+    rng = rng or random
+    out = []
+    for seg in doc["document"]:
+        words, start = seg["words"], 0
+        while start < len(words):
+            end = min(len(words), start + max(1, round(rng.expovariate(0.1))))
+            x0, y0, x1, y1 = union([w["box"] for w in words[start:end]])
+            a = math.radians(rng.uniform(-5, 5))
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            hw = ((x1 - x0) * abs(math.cos(a)) + (y1 - y0) * abs(math.sin(a))) / 2
+            hh = ((x1 - x0) * abs(math.sin(a)) + (y1 - y0) * abs(math.cos(a))) / 2
+            b = [c + rng.gauss(0, rng.uniform(5, 20)) for c in (cx - hw, cy - hh, cx + hw, cy + hh)]
+            b = [min(b[0], b[2]), min(b[1], b[3]), max(b[0], b[2]), max(b[1], b[3])]
+            out += [list(b) for _ in range(end - start)]
+            start = end
+    return out
+
+
+_BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view}
+
+
+def build_view(doc, name, rng=None):
+    """Boxes for all words, scaled to 0..1000 and clipped to the page."""
+    w, h = doc["img"]["width"], doc["img"]["height"]
+    scaled = []
+    for b in _BUILDERS[name](doc, rng):
+        b = [b[0] * 1000 / w, b[1] * 1000 / h, b[2] * 1000 / w, b[3] * 1000 / h]
+        scaled.append([max(0, min(1000, round(v))) for v in b])
+    return scaled

@@ -1,0 +1,6 @@
+torch>=2.7
+torchvision
+transformers>=4.48
+pillow
+numpy
+pytest
