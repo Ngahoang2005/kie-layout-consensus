@@ -10,18 +10,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kie.metric import scores  # noqa: E402
 
 
-def bootstrap(a, b, setting, n=2000, seed=0):
-    """95% interval of F1(a) - F1(b), resampling test pages; seeds are pooled."""
+KEYS = ("f1", "cross_segment_recall", "cross_segment_precision", "cross_segment_f1")
+
+
+def bootstrap(a, b, setting, key="f1", n=2000, seed=0):
+    """95% interval of metric(a) - metric(b), resampling test pages; seeds are pooled."""
     seeds = sorted(set(a) & set(b))
     pages = len(a[seeds[0]]["uids"])
     by_page = lambda runs: [[c for s in seeds for c in runs[s]["counts"][setting][p::pages]] for p in range(pages)]
     pa, pb, rng, diffs = by_page(a), by_page(b), random.Random(seed), []
     for _ in range(n):
         idx = [rng.randrange(pages) for _ in range(pages)]
-        f = lambda x: scores([c for i in idx for c in x[i]])["f1"]
+        f = lambda x: scores([c for i in idx for c in x[i]])[key]
         diffs.append(f(pa) - f(pb))
     diffs.sort()
     return diffs[int(0.025 * n)], diffs[int(0.975 * n)]
+
+
+def merge_folds(by_seed):
+    """Join seedS_foldK results into one result per seed that covers every page once."""
+    out = {}
+    for name in sorted(by_seed):
+        r, seed = by_seed[name], name.split("_fold")[0]
+        if seed not in out:
+            out[seed] = {"uids": [], "counts": {s: [] for s in r["counts"]}, "folds": 0}
+        out[seed]["uids"] += r["uids"]
+        out[seed]["folds"] += 1
+        for s, c in r["counts"].items():
+            # One block per noise draw: keep pages aligned by joining draw by draw.
+            n = len(r["uids"])
+            draws = [c[i:i + n] for i in range(0, len(c), n)]
+            old = out[seed]["counts"][s]
+            out[seed]["counts"][s] = [a + b for a, b in zip(old, draws)] if old else draws
+    for r in out.values():
+        r["counts"] = {s: [x for d in draws for x in d] for s, draws in r["counts"].items()}
+        r["scores"] = {s: scores(c) for s, c in r["counts"].items()}
+    return out
 
 
 def main():
@@ -34,8 +58,12 @@ def main():
         runs.setdefault(f.parts[-3], {})[f.parts[-2]] = json.loads(f.read_text())
     if not runs:
         sys.exit("no results found")
+    runs = {name: merge_folds(by_seed) for name, by_seed in runs.items()}
+    pages = {tuple(r["uids"]) for by_seed in runs.values() for r in by_seed.values()}
+    if len(pages) > 1:
+        sys.exit("runs cover different pages; wait until every fold has finished")
     settings = list(next(iter(next(iter(runs.values())).values()))["scores"])
-    for key in ("f1", "cross_segment_recall"):
+    for key in KEYS:
         print(f"\n{key}, mean ± sd\n| run | seeds | " + " | ".join(settings) + " |\n|" + "---|" * (len(settings) + 2))
         for name, by_seed in runs.items():
             cells = []
@@ -44,12 +72,15 @@ def main():
                 cells.append(f"{st.mean(x):.2f}" + (f" ± {st.stdev(x):.2f}" if len(x) > 1 else ""))
             print(f"| {name} | {len(by_seed)} | " + " | ".join(cells) + " |")
     if a.method in runs:
-        print(f"\n95% interval of F1({a.method}) - F1(control), same setting")
+        print(f"\n95% interval of {a.method} - control, same setting")
         for name in runs:
             if name != a.method and set(runs[name]) & set(runs[a.method]):
                 for s in ("segment", "word", "noisy"):
-                    lo, hi = bootstrap(runs[a.method], runs[name], s)
-                    print(f"  vs {name:18s} {s:8s} [{lo:+.2f}, {hi:+.2f}]")
+                    cells = []
+                    for key in ("f1", "cross_segment_recall", "cross_segment_f1"):
+                        lo, hi = bootstrap(runs[a.method], runs[name], s, key)
+                        cells.append(f"{key} [{lo:+.2f}, {hi:+.2f}]")
+                    print(f"  vs {name:18s} {s:8s} " + "  ".join(cells))
 
 
 if __name__ == "__main__":

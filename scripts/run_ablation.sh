@@ -2,7 +2,9 @@
 # Usage: scripts/run_ablation.sh OUT_DIR [extra kie.train flags]
 #   dev round:   scripts/run_ablation.sh runs/dev --holdout 30
 #   final round: scripts/run_ablation.sh runs/test
-# RUNS picks a set of runs: main (default) or boundary.
+#   5-fold round: RUNS=cv scripts/run_ablation.sh runs/cv
+# RUNS picks a set of runs: main (default), boundary, or cv (cross-validation in the training set).
+# ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,9 +13,25 @@ SEEDS=${SEEDS:-"0 1 2 3 4"}
 LAM=${LAM:-1.0}
 run() {
   local name=$1 seed=$2; shift 2
-  [ -f "$OUT/$name/seed$seed/result.json" ] && return
+  [[ -z "${ONLY:-}" || " $ONLY " == *" $name "* ]] || return 0
+  [ -f "$OUT/$name/seed$seed/result.json" ] && return 0
   python -m kie.train --out "$OUT/$name/seed$seed" --seed "$seed" "$@"
 }
+run_fold() {
+  local name=$1 seed=$2 fold=$3; shift 3
+  [[ -z "${ONLY:-}" || " $ONLY " == *" $name "* ]] || return 0
+  [ -f "$OUT/$name/seed${seed}_fold$fold/result.json" ] && return 0
+  python -m kie.train --out "$OUT/$name/seed${seed}_fold$fold" --seed "$seed" --fold "$fold" "$@"
+}
+if [ "${RUNS:-main}" = cv ]; then
+  for s in $SEEDS; do for k in 0 1 2 3 4; do
+    run_fold baseline_segment   "$s" "$k" --train_views segment "$@"
+    run_fold augment            "$s" "$k" --train_views segment,word --sample_one "$@"
+    run_fold random_consensus   "$s" "$k" --train_views segment,random_boundary --lam "$LAM" "$@"
+    run_fold boundary_consensus "$s" "$k" --train_views segment,boundary --lam "$LAM" "$@"
+  done; done
+  exit
+fi
 for s in $SEEDS; do
   if [ "${RUNS:-main}" = boundary ]; then
     run boundary_ce        "$s" --train_views segment,boundary "$@"

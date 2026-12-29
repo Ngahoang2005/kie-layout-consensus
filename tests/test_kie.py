@@ -163,3 +163,33 @@ def test_recut_control_matches_counts_and_ignores_labels():
 def test_views_built_from_labels_cannot_be_tested_on():
     with pytest.raises(ValueError):
         evaluate(tiny_model(), [], LABELS, 1, torch.device("cpu"), settings=["segment+boundary"])
+
+
+def test_folds_cover_every_page_once():
+    from kie.data import fold_split
+    docs = [{"uid": str(i)} for i in range(13)]
+    held = [d["uid"] for k in range(5) for d in fold_split(docs, k)[1]]
+    assert sorted(held) == sorted(d["uid"] for d in docs)
+    train, dev = fold_split(docs, 2)
+    assert len(train) + len(dev) == 13 and not {d["uid"] for d in train} & {d["uid"] for d in dev}
+
+
+def test_cross_segment_precision_counts_predictions():
+    gold = {("answer", 0, 3)}
+    pred = {("answer", 0, 3), ("answer", 3, 6), ("question", 6, 7)}
+    c = doc_counts(pred, gold, gold, seg=[0, 0, 1, 1, 1, 2, 2])
+    assert c["multi_pred"] == 2 and c["multi_tp"] == 1
+    s = scores([c])
+    assert s["cross_segment_precision"] == 50 and s["cross_segment_recall"] == 100
+
+
+def test_merged_folds_keep_noise_draws_aligned():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from summarize import merge_folds
+    c = lambda page, draw: {"tp": page, "pred": draw, "gold": 1, "multi_tp": 0, "multi_gold": 0}
+    fold = lambda pages: {"uids": pages, "counts": {"noisy": [c(p, d) for d in (0, 1) for p in pages]}}
+    r = merge_folds({"seed0_fold0": fold([1, 2]), "seed0_fold1": fold([3])})["seed0"]
+    assert r["uids"] == [1, 2, 3]
+    assert [(x["tp"], x["pred"]) for x in r["counts"]["noisy"]] == [(1, 0), (2, 0), (3, 0), (1, 1), (2, 1), (3, 1)]

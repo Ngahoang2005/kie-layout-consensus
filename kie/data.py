@@ -29,6 +29,14 @@ def holdout_split(docs, n, seed=0):
     return [d for i, d in enumerate(docs) if i not in dev], [docs[i] for i in sorted(dev)]
 
 
+def fold_split(docs, k, n_folds=5, seed=0):
+    """Cross-validation inside the training set: fold k is held out."""
+    idx = sorted(range(len(docs)), key=lambda i: docs[i]["uid"])
+    random.Random(seed).shuffle(idx)
+    dev = set(idx[k::n_folds])
+    return [d for i, d in enumerate(docs) if i not in dev], [docs[i] for i in sorted(dev)]
+
+
 def encode(doc, tokenizer, labels, max_len):
     """Tokenise once. Boxes are added per view by `boxes_for`."""
     ids, word_of, span = [tokenizer.cls_token_id], [-1], {}
@@ -50,7 +58,8 @@ def encode(doc, tokenizer, labels, max_len):
         y[a] = labels.index("B-" + e["label"])
         if len({seg_of[k] for k in e["word_idx"]}) > 1:
             multi.add((e["label"], a, b))
-    return {"doc": doc, "ids": ids, "word_of": word_of, "labels": y, "multi": multi}
+    seg = [-1 if w < 0 else seg_of[words[w]["id"]] for w in word_of]
+    return {"doc": doc, "ids": ids, "word_of": word_of, "seg": seg, "labels": y, "multi": multi}
 
 
 def boxes_for(item, view, rng=None):

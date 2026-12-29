@@ -11,6 +11,7 @@ python -m pytest -q tests            # no download needed
 scripts/get_data.sh                  # EC-FUNSD
 SEEDS=0 scripts/run_ablation.sh runs/smoke --limit 4 --steps 5 --batch 2
 scripts/run_ablation.sh runs/dev --holdout 30     # tune here: pages held out of the training set
+RUNS=cv scripts/run_ablation.sh runs/cv                # or 5-fold inside the training set, four main runs
 scripts/run_ablation.sh runs/test                 # then once on the test set
 python scripts/summarize.py runs/test
 ```

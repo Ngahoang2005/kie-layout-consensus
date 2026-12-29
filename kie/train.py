@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
-from .data import collate, encode, holdout_split, label_list, load_docs, load_image
+from .data import collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .views import TRAIN_ONLY_VIEWS, VIEWS
@@ -37,6 +37,7 @@ def parse_args(argv=None):
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--max_len", type=int, default=1024)
     p.add_argument("--holdout", type=int, default=0)
+    p.add_argument("--fold", type=int, choices=range(5), help="hold out fold K of 5 inside the training set")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--noise_draws", type=int, default=5)
@@ -46,6 +47,8 @@ def parse_args(argv=None):
     unknown = set(a.train_views) - set(VIEWS)
     if unknown:
         p.error(f"unknown views: {sorted(unknown)}")
+    if a.holdout and a.fold is not None:
+        p.error("use --holdout or --fold, not both")
     if a.lam and (a.sample_one or len(a.train_views) < 2):
         p.error("--lam needs at least two views in the same step")
     return a
@@ -86,7 +89,7 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                 pred = consensus_predict(logits)[0].tolist()
                 n = len(it["ids"])
                 gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
-                counts.append(doc_counts(decode([labels[y] for y in pred[1:n]], offset=1), gold, it["multi"]))
+                counts.append(doc_counts(decode([labels[y] for y in pred[1:n]], offset=1), gold, it["multi"], it["seg"]))
         out[setting] = counts
     return out
 
@@ -105,6 +108,8 @@ def main(argv=None):
     train, test = load_docs(a.data, "train"), load_docs(a.data, "val")
     if a.holdout:
         train, test = holdout_split(train, a.holdout)
+    if a.fold is not None:
+        train, test = fold_split(train, a.fold)
     if a.limit:
         train, test = train[:a.limit], test[:a.limit]
     prep = lambda docs: [dict(encode(d, tok, labels, a.max_len), image=load_image(a.data, d)) for d in docs]
