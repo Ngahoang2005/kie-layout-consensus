@@ -6,7 +6,8 @@
 # RUNS picks a set of runs: main (default), boundary, or, with 5 folds in
 # the training set, cv, robust (one test per kind of box error)
 # links (joint types and links, kie/links.py) paths (decoding, kie/paths.py)
-# and engines (train on or like one OCR engine, test on two or, with EVAL, three).
+# engines (train on or like one OCR engine, test on two or, with EVAL, three)
+# and cord (the same on CORD, see scripts/make_cord.py).
 # ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
@@ -50,6 +51,14 @@ if [ "${RUNS:-main}" = engines ]; then
       run_fold "${r%%:*}" "$s" "$k" --train_views "${r#*:}" --paths --eval "${EVAL:-segment,ocr,paddle}" "$@"
     done
   done; done
+  exit
+fi
+if [ "${RUNS:-main}" = cord ]; then  # one split: 100 training pages held out, or pass --holdout 0 for the test pages
+  for s in $SEEDS; do
+    for r in baseline_segment:segment random_ce:segment,random_boundary ocr_ce:segment,"${ENGINE:-paddle}" channel_ce:segment,channel; do
+      run "${r%%:*}" "$s" --holdout 100 --train_views "${r#*:}" --channel_from "${ENGINE:-paddle}" --paths --eval segment,word,ocr,paddle "$@"
+    done
+  done
   exit
 fi
 if [ "${RUNS:-main}" = paths ]; then

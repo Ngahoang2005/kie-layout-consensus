@@ -31,6 +31,7 @@ def parse_args(argv=None):
     p.add_argument("--model", default="microsoft/layoutlmv3-base")
     p.add_argument("--out", required=True)
     p.add_argument("--train_views", default="segment", help="comma list; repeat a view for the R-Drop control")
+    p.add_argument("--channel_from", default="ocr", choices=("ocr", "paddle"), help="engine that the channel view copies")
     p.add_argument("--sample_one", action="store_true", help="draw one view per page and step (augmentation control)")
     p.add_argument("--lam", type=float, default=0.0, help="weight of the consistency term")
     p.add_argument("--link", type=float, default=0.0, help="weight of the type and link loss (kie/links.py)")
@@ -184,7 +185,7 @@ def main(argv=None):
     if a.limit:
         train, test = train[:a.limit], test[:a.limit]
     if "channel" in a.train_views:
-        channel = Channel([(word_view(d), d["ocr_boxes"]["ocr"]) for d in train])
+        channel = Channel([(word_view(d), d["ocr_boxes"][a.channel_from]) for d in train])
         for d in train:
             d["channel"] = channel
     prep = lambda docs: [dict(encode(d, tok, labels, a.max_len), image=load_image(a.data, d)) for d in docs]

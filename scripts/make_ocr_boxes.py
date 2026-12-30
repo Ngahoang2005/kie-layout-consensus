@@ -24,17 +24,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kie.data import load_docs  # noqa: E402
 from kie.views import union, word_view  # noqa: E402
 
-SCALE = 2  # the scans are about 100 dpi, too small for the engine
+
+
+def scale_for(img):
+    """FUNSD scans are about 100 dpi, too small for the engines; large photos are fine as they are."""
+    return 2 if max(img.size) <= 1500 else 1
 
 
 def ocr_words(path, width, height):
     """[(line key, box in annotation units)]"""
     img = Image.open(path).convert("L")
-    big = io.BytesIO()
-    img.resize((img.width * SCALE, img.height * SCALE), Image.LANCZOS).save(big, "PNG")
+    big, k = io.BytesIO(), scale_for(img)
+    img.resize((img.width * k, img.height * k), Image.LANCZOS).save(big, "PNG")
     tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"], input=big.getvalue(),
                          capture_output=True, check=True, env={"OMP_THREAD_LIMIT": "1", "PATH": "/usr/bin:/usr/local/bin"}).stdout.decode()
-    sx, sy = width / (img.width * SCALE), height / (img.height * SCALE)
+    sx, sy = width / (img.width * k), height / (img.height * k)
     out = []
     for r in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
         if r["level"] == "5" and r["text"].strip():
@@ -62,7 +66,8 @@ def detector(name):
 def ocr_lines(path, width, height, detect):
     """Same output as ocr_words, with one box per line."""
     img = Image.open(path).convert("RGB")
-    big = np.array(img.resize((img.width * SCALE, img.height * SCALE), Image.LANCZOS))
+    k = scale_for(img)
+    big = np.array(img.resize((img.width * k, img.height * k), Image.LANCZOS))
     sx, sy = width / big.shape[1], height / big.shape[0]
     return [(i, [float(b[0]) * sx, float(b[1]) * sy, float(b[2]) * sx, float(b[3]) * sy]) for i, b in enumerate(detect(big))]
 
