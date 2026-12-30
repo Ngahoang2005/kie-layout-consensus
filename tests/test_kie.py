@@ -244,3 +244,13 @@ def test_link_targets_and_loss():
     loss = link_loss(kind, parent, t)
     loss.backward()
     assert torch.isfinite(loss) and head.pair.grad.abs().sum() > 0
+
+
+def test_error_report_repeated_errors():
+    import sys
+    sys.path.insert(0, "scripts")
+    from error_report import repeated
+    gold = {("question", 1, 3), ("answer", 4, 6)}
+    rep, same = repeated({"p": [(gold, {("answer", 1, 3), ("answer", 4, 6)}), (gold, {("answer", 1, 3)})]})
+    assert rep["type"] == [1, 1] and rep["missed"] == [0, 1]
+    assert same == [("p", "question", 1, 3, "answer")]

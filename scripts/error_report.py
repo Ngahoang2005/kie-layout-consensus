@@ -43,17 +43,39 @@ def f1(pages):
     return 200 * tp / max(1, sum(len(g) + len(p) for g, p in pages))
 
 
+def repeated(by_page):
+    """Do errors repeat across seeds? by_page: uid -> [(gold, pred), ...], one pair per seed.
+
+    Returns, per kind, [errors made by every seed, gold entities with it in any seed], and
+    the type errors where every seed gives the same wrong type.
+    """
+    out, same = {k: [0, 0] for k in KINDS}, []
+    for uid, runs in sorted(by_page.items()):
+        for g in sorted(runs[0][0]):
+            kinds = [None if g in p else kind_of(g, p) for _, p in runs]
+            for k in set(kinds) - {None}:
+                out[k][1] += 1
+                out[k][0] += all(x == k for x in kinds)
+            if set(kinds) == {"type"}:
+                wrong = [{q[0] for q in p if q[1:] == g[1:]} for _, p in runs]
+                if len(set.union(*wrong)) == 1:
+                    same.append((uid, *g, wrong[0].pop()))
+    return out, same
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root")
     ap.add_argument("--view", default="segment")
+    ap.add_argument("--cases", type=int, default=0, help="list this many type errors shared by every seed")
     a = ap.parse_args()
-    pages, multi, seg = [], [], []
+    pages, multi, seg, by_page = [], [], [], {}
     for f in sorted(Path(a.root).glob("**/spans.json")):
         d = json.loads(f.read_text())
         as_set = lambda x: {tuple(e) for e in x}
         for page, pred in zip(d["pages"], d["pred"][a.view]):
             pages.append((as_set(page["gold"]), as_set(pred)))
+            by_page.setdefault(page["uid"], []).append(pages[-1])
             multi.append(as_set(page["multi"]))
             seg.append(page["seg"])
     if not pages:
@@ -86,6 +108,12 @@ def main():
                 on_edge += sum(s[c] != s[c - 1] for c in cuts)
                 off_edge += sum(s[c] == s[c - 1] for c in cuts)
     print(f"cuts inside split entities: {on_edge} at a segment edge, {off_edge} inside a segment")
+    if min(map(len, by_page.values())) > 1:
+        rep, same = repeated(by_page)
+        print("made by every seed / by any seed:", ", ".join(f"{k} {x}/{y}" for k, (x, y) in rep.items()))
+        print(f"every seed gives the same wrong type: {len(same)}")
+        for c in same[:a.cases]:
+            print("case", *c)
 
 
 if __name__ == "__main__":
