@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .links import span_targets
 from .views import build_view
 
 OCR_BOXES = Path(__file__).resolve().parents[1] / "ocr" / "tesseract_lines.json"
@@ -66,7 +67,8 @@ def encode(doc, tokenizer, labels, max_len):
         if len({seg_of[k] for k in e["word_idx"]}) > 1:
             multi.add((e["label"], a, b))
     seg = [-1 if w < 0 else seg_of[words[w]["id"]] for w in word_of]
-    return {"doc": doc, "ids": ids, "word_of": word_of, "seg": seg, "labels": y, "multi": multi}
+    return {"doc": doc, "ids": ids, "word_of": word_of, "seg": seg, "labels": y, "multi": multi,
+            "links": span_targets(doc, span, [x[2:] for x in labels[1::2]]) if "label_linkings" in doc else None}
 
 
 def boxes_for(item, view, rng=None):

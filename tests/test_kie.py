@@ -219,3 +219,28 @@ def test_error_report_kinds_and_repair():
     assert kind_of(("a", 8, 10), pred) == "overlap"
     assert kind_of(("a", 10, 11), pred) == "missed"
     assert repair({("a", 0, 4)}, pred, "split") == {("a", 0, 4), ("q", 5, 6), ("a", 7, 9)}
+
+
+def test_mean_field_lets_a_sure_child_fix_its_parent():
+    from kie.links import compatibility, mean_field
+    # types: 0 question, 1 answer, 2 O; every answer hangs on a question
+    compat = compatibility([{"kind": [0, 1] * 50, "parents": [[-1], [0]] * 50}], 3)
+    unary = torch.tensor([[0.45, 0.55, 0.01], [0.01, 0.98, 0.01]]).log()
+    parent = torch.tensor([[-1e4, 0.0, 5.0], [5.0, -1e4, 0.0]])
+    assert mean_field(unary, parent, compat, 0.0).argmax(1).tolist() == [1, 1]
+    assert mean_field(unary, parent, compat, 1.0).argmax(1).tolist() == [0, 1]
+
+
+def test_link_targets_and_loss():
+    from kie.links import LinkHead, link_loss
+    d = dict(doc(), label_linkings=[[0, 1]])
+    d["document"].append({"id": 3, "box": [10, 50, 40, 60], "words": [{"id": 4, "text": "x", "box": [10, 50, 40, 60]}]})
+    it = encode(d, Tok(), LABELS, 64)
+    t = it["links"]
+    assert t["kind"] == [0, 1, 2] and t["parents"] == [[-1], [0], [-1]]
+    head, n = LinkHead(8, 3), len(it["ids"])
+    kind, parent = head(torch.randn(n, 8), torch.randint(0, 1000, (n, 4)), t["spans"])
+    assert kind.shape == (3, 3) and parent.shape == (3, 4)
+    loss = link_loss(kind, parent, t)
+    loss.backward()
+    assert torch.isfinite(loss) and head.pair.grad.abs().sum() > 0

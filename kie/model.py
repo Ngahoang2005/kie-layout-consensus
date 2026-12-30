@@ -31,13 +31,17 @@ def build_model(name, labels, max_len):
     return extend_positions(model, max_len)
 
 
-def view_logits(model, batch):
-    """Logits of shape (views, batch, length, classes) in one forward pass."""
+def view_logits(model, batch, states=False):
+    """Logits of shape (views, batch, length, classes) in one forward pass.
+
+    With states=True also the last hidden states, (views, batch, length, dim).
+    """
     v, b, n, _ = batch["bbox"].shape
     rep = lambda x: x.unsqueeze(0).expand(v, *x.shape).reshape(v * b, *x.shape[1:])
     out = model(input_ids=rep(batch["input_ids"]), attention_mask=rep(batch["attention_mask"]),
-                pixel_values=rep(batch["pixel_values"]), bbox=batch["bbox"].reshape(v * b, n, 4))
-    return out.logits[:, :n].reshape(v, b, n, -1)
+                pixel_values=rep(batch["pixel_values"]), bbox=batch["bbox"].reshape(v * b, n, 4), output_hidden_states=states)
+    logits = out.logits[:, :n].reshape(v, b, n, -1)
+    return (logits, out.hidden_states[-1][:, :n].reshape(v, b, n, -1)) if states else logits
 
 
 def consensus_loss(logits, labels, lam):

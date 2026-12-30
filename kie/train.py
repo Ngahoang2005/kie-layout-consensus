@@ -15,6 +15,7 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from .data import collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
+from .links import LinkHead, bio_evidence, compatibility, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS
 
@@ -30,6 +31,7 @@ def parse_args(argv=None):
     p.add_argument("--train_views", default="segment", help="comma list; repeat a view for the R-Drop control")
     p.add_argument("--sample_one", action="store_true", help="draw one view per page and step (augmentation control)")
     p.add_argument("--lam", type=float, default=0.0, help="weight of the consistency term")
+    p.add_argument("--link", type=float, default=0.0, help="weight of the type and link loss (kie/links.py)")
     p.add_argument("--steps", type=int, default=1000)
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--accum", type=int, default=1)
@@ -102,6 +104,34 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     return out
 
 
+@torch.no_grad()
+def evaluate_links(model, head, compat, items, labels, pad_id, device, betas=(0.0, 0.5, 1.0, 2.0), spans=None):
+    """Retype the tagger's spans on the segment view. beta 0 uses each span on its own."""
+    model.eval(), head.eval()
+    types = [x[2:] for x in labels[1::2]]
+    out = {f"segment|{b:g}": [] for b in betas}
+    for it in items:
+        batch = to_device(collate([it], ["segment"], pad_id), device)
+        with autocast(device):
+            logits, states = view_logits(model, batch, states=True)
+        n = len(it["ids"])
+        found = sorted(decode([labels[y] for y in logits[0, 0].argmax(-1)[1:n].tolist()], offset=1), key=lambda e: e[1])
+        gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
+        pos = [(a, b) for _, a, b in found]
+        if pos:
+            kind, parent = head(states[0, 0].float(), batch["bbox"][0, 0], pos)
+            unary = 0.5 * (bio_evidence(logits[0, 0], pos, len(types)) + kind.float().log_softmax(1))
+        for b in betas:
+            new = set()
+            if pos:
+                pick = mean_field(unary, parent, compat, b).argmax(1).tolist()
+                new = {(types[t], x, y) for t, (x, y) in zip(pick, pos) if t < len(types)}
+            out[f"segment|{b:g}"].append(doc_counts(new, gold, it["multi"], it["seg"]))
+            if spans is not None:
+                spans.setdefault(f"segment|{b:g}", []).append(sorted(new))
+    return out
+
+
 def main(argv=None):
     a = parse_args(argv)
     random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
@@ -127,6 +157,13 @@ def main(argv=None):
     decay = [p for n, p in model.named_parameters() if p.ndim > 1]
     rest = [p for n, p in model.named_parameters() if p.ndim <= 1]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": rest, "weight_decay": 0.0}], lr=a.lr)
+    head = None
+    if a.link:
+        if a.train_views != ["segment"]:
+            raise SystemExit("--link is only implemented for --train_views segment")
+        compat = compatibility([t["links"] for t in train], len(labels) // 2 + 1).to(device)
+        head = LinkHead(model.config.hidden_size, len(labels) // 2 + 1).to(device)
+        opt.add_param_group({"params": list(head.parameters()), "weight_decay": 0.01, "lr": 10 * a.lr})
     sched = get_linear_schedule_with_warmup(opt, int(a.warmup * a.steps), a.steps)
 
     scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype(device) == torch.float16)
@@ -143,8 +180,11 @@ def main(argv=None):
             views = [[rng.choice(a.train_views)] for _ in items] if a.sample_one else a.train_views
             batch = to_device(collate(items, views, tok.pad_token_id, rng), device)
             with autocast(device):
-                logits = view_logits(model, batch)
+                logits, states = view_logits(model, batch, states=True) if head else (view_logits(model, batch), None)
             loss, ce, js = consensus_loss(logits, batch["labels"], a.lam)
+            if head:
+                loss = loss + a.link * sum(link_loss(*head(states[0, i].float(), batch["bbox"][0, i], it["links"]["spans"]), it["links"])
+                                           for i, it in enumerate(items)) / len(items)
             scaler.scale(loss / a.accum).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -156,6 +196,8 @@ def main(argv=None):
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
     spans = {} if a.save_spans else None
     counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans)
+    if head:
+        counts.update(evaluate_links(model, head, compat, test, labels, tok.pad_token_id, device, spans=spans))
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
               "scores": {k: scores(c) for k, c in counts.items()}, "counts": counts}
     out = Path(a.out)
