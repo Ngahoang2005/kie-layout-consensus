@@ -29,6 +29,21 @@ def bootstrap(a, b, setting, key="f1", n=2000, seed=0, other=None):
     return diffs[int(0.025 * n)], diffs[int(0.975 * n)]
 
 
+def choose_beta(by_seed, betas=("0", "0.5", "1", "2")):
+    """Add "segment|chosen": the link weight of each fold is the best one on the other folds."""
+    groups = {}
+    for name, r in by_seed.items():
+        if "_fold" in name and all(f"segment|{b}" in r["counts"] for b in betas):
+            groups.setdefault(name.split("_fold")[0], {})[name] = r["counts"]
+    for folds in groups.values():
+        if len(folds) > 1:
+            for name in folds:
+                f = lambda b: scores([c for n, x in folds.items() if n != name for c in x[f"segment|{b}"]])["f1"]
+                best = max(betas, key=f)
+                print(f"{name}: link weight {best}")
+                by_seed[name]["counts"]["segment|chosen"] = folds[name][f"segment|{best}"]
+
+
 def merge_folds(by_seed):
     """Join seedS_foldK results into one result per seed that covers every page once."""
     out = {}
@@ -60,6 +75,8 @@ def main():
         runs.setdefault(f.parts[-3], {})[f.parts[-2]] = json.loads(f.read_text())
     if not runs:
         sys.exit("no results found")
+    for by_seed in runs.values():
+        choose_beta(by_seed)
     runs = {name: merge_folds(by_seed) for name, by_seed in runs.items()}
     pages = {tuple(r["uids"]) for by_seed in runs.values() for r in by_seed.values()}
     if len(pages) > 1:

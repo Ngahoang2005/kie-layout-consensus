@@ -15,7 +15,7 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from .data import collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
-from .links import LinkHead, bio_evidence, compatibility, link_loss, mean_field
+from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS
 
@@ -106,10 +106,15 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
 
 @torch.no_grad()
 def evaluate_links(model, head, compat, items, labels, pad_id, device, betas=(0.0, 0.5, 1.0, 2.0), spans=None):
-    """Retype the tagger's spans on the segment view. beta 0 uses each span on its own."""
+    """Retype the tagger's spans on the segment view. beta 0 uses each span on its own.
+
+    "segment|gold" and "segment|goldlink" use gold links (beta 1), with and without knowing
+    which spans have no parent. They are upper bounds, not results.
+    """
     model.eval(), head.eval()
     types = [x[2:] for x in labels[1::2]]
-    out = {f"segment|{b:g}": [] for b in betas}
+    out = {f"segment|{b:g}": [] for b in betas} | {"segment|gold": [], "segment|goldlink": []}
+    right = [0, 0, 0, 0]
     for it in items:
         batch = to_device(collate([it], ["segment"], pad_id), device)
         with autocast(device):
@@ -121,14 +126,17 @@ def evaluate_links(model, head, compat, items, labels, pad_id, device, betas=(0.
         if pos:
             kind, parent = head(states[0, 0].float(), batch["bbox"][0, 0], pos)
             unary = 0.5 * (bio_evidence(logits[0, 0], pos, len(types)) + kind.float().log_softmax(1))
-        for b in betas:
-            new = set()
+            right = [x + y for x, y in zip(right, link_accuracy(parent, pos, it["links"], len(types)))]
+        for name in out:
+            new, b = set(), name.split("|")[1]
             if pos:
-                pick = mean_field(unary, parent, compat, b).argmax(1).tolist()
+                known = gold_parent_logits(parent, pos, it["links"], len(types), b == "gold") if b.startswith("gold") else parent
+                pick = mean_field(unary, known, compat, 1.0 if b.startswith("gold") else float(b)).argmax(1).tolist()
                 new = {(types[t], x, y) for t, (x, y) in zip(pick, pos) if t < len(types)}
-            out[f"segment|{b:g}"].append(doc_counts(new, gold, it["multi"], it["seg"]))
+            out[name].append(doc_counts(new, gold, it["multi"], it["seg"]))
             if spans is not None:
-                spans.setdefault(f"segment|{b:g}", []).append(sorted(new))
+                spans.setdefault(name, []).append(sorted(new))
+    print("link accuracy: with a parent %d/%d, without %d/%d" % tuple(right), flush=True)
     return out
 
 

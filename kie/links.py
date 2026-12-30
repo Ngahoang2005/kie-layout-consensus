@@ -95,6 +95,46 @@ def mean_field(unary, parent_logits, compat, beta=1.0, steps=10):
     return q
 
 
+def gold_parent_logits(parent_logits, pos, target, n_types, root=True):
+    """Parent logits with gold links put in, to measure how far perfect links could go.
+
+    A predicted span stands for the gold entity it overlaps most. Rows stay predicted when
+    the span matches no entity, when its gold parent was not found, or, with root=False,
+    when it has no gold parent.
+    """
+    ents = [i for i, k in enumerate(target["kind"]) if k < n_types]
+    size = lambda x, i: min(x[1], target["spans"][i][1]) - max(x[0], target["spans"][i][0])
+    of = [max(ents, key=lambda i: size(x, i), default=None) for x in pos]
+    of = [i if i is not None and size(x, i) > 0 else None for x, i in zip(pos, of)]
+    out = parent_logits.float().clone()
+    for c, i in enumerate(of):
+        if i is None:
+            continue
+        if target["parents"][i] == [-1]:
+            cols = [len(pos)] if root else []
+        else:
+            cols = [j for j, k in enumerate(of) if k in target["parents"][i] and j != c]
+        if cols:
+            out[c] = -1e4
+            out[c, cols] = 0.0
+    return out
+
+
+def link_accuracy(parent_logits, pos, target, n_types):
+    """[right, all] for entities with a gold parent, then for entities without one.
+
+    Only spans whose boundaries are right count."""
+    at = {tuple(x): i for i, x in enumerate(target["spans"]) if target["kind"][i] < n_types}
+    of = [at.get(tuple(x)) for x in pos] + [-1]
+    out = [0, 0, 0, 0]
+    for c, p in enumerate(parent_logits.argmax(1).tolist()):
+        if of[c] is not None:
+            k = 2 * (target["parents"][of[c]] == [-1])
+            out[k] += of[p] in target["parents"][of[c]]
+            out[k + 1] += 1
+    return out
+
+
 def bio_evidence(logits, spans, n_types):
     """log P(type) of each span by the tagger, with "O" last. Label ids: 0 = O, 1+2t = B, 2+2t = I."""
     p = logits.float().softmax(-1)

@@ -254,3 +254,28 @@ def test_error_report_repeated_errors():
     rep, same = repeated({"p": [(gold, {("answer", 1, 3), ("answer", 4, 6)}), (gold, {("answer", 1, 3)})]})
     assert rep["type"] == [1, 1] and rep["missed"] == [0, 1]
     assert same == [("p", "question", 1, 3, "answer")]
+
+
+def test_gold_links_as_upper_bound():
+    from kie.links import gold_parent_logits, link_accuracy
+    # gold: 0 question, 1 its answer, 2 an O span; the question is cut short in the prediction
+    target = {"spans": [(1, 4), (4, 6), (8, 9)], "kind": [0, 1, 2], "parents": [[-1], [0], [-1]]}
+    pos = [(1, 3), (4, 6), (8, 9)]
+    pred = torch.tensor([[-1e4, 3.0, 0.0, 1.0], [0.0, -1e4, 0.0, 2.0], [0.0, 1.0, -1e4, 0.0]])
+    g = gold_parent_logits(pred, pos, target, 2)
+    assert g.argmax(1).tolist() == [3, 0, 1]
+    g = gold_parent_logits(pred, pos, target, 2, root=False)
+    assert g.argmax(1).tolist() == [1, 0, 1]
+    assert link_accuracy(pred, pos, target, 2) == [0, 1, 0, 0]
+
+
+def test_link_weight_is_chosen_on_other_folds():
+    import sys
+    sys.path.insert(0, "scripts")
+    from summarize import choose_beta
+    c = lambda tp: [{"tp": tp, "pred": 10, "gold": 10}]
+    fold = lambda x, y: {"counts": {"segment|0": c(x), "segment|0.5": c(0), "segment|1": c(y), "segment|2": c(0)}}
+    runs = {"seed0_fold0": fold(9, 1), "seed0_fold1": fold(2, 8)}
+    choose_beta(runs)
+    assert runs["seed0_fold0"]["counts"]["segment|chosen"] == c(1)  # fold 1 prefers weight 1
+    assert runs["seed0_fold1"]["counts"]["segment|chosen"] == c(2)
