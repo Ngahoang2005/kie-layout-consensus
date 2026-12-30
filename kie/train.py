@@ -13,10 +13,11 @@ import numpy as np
 import torch
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
-from .data import collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
+from .data import boxes_for, collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
+from .paths import best_path, to_tokens, transitions, words_of
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS
 
 # "a+b" means the views are combined by consensus_predict.
@@ -44,6 +45,7 @@ def parse_args(argv=None):
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
     p.add_argument("--noise_draws", type=int, default=5)
+    p.add_argument("--paths", action="store_true", help="also decode over words (kie/paths.py): view@word, @chain, @layout")
     p.add_argument("--save_spans", action="store_true", help="keep predicted entities, for scripts/error_report.py")
     p.add_argument("--save_model", action="store_true")
     a = p.parse_args(argv)
@@ -76,8 +78,12 @@ def autocast(device):
 
 
 @torch.no_grad()
-def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5, spans=None):
+def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5, spans=None, train=None):
     """Return {setting: [per-page counts]}. Noisy settings are pooled over draws.
+
+    With training pages in `train`, every single view v gets three more settings:
+    v@word (label of the first token of each word), v@chain (best path with transitions that
+    ignore the layout) and v@layout (transitions that know which words share a box).
 
     A dict given as `spans` collects the predicted entities of every page and setting.
     """
@@ -87,6 +93,14 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
         views, counts = setting.split("+"), []
         if set(views) & set(TRAIN_ONLY_VIEWS):
             raise ValueError(f"{setting}: a view built from labels cannot be tested on")
+        tables = None
+        if train and len(views) == 1:
+            rng = random.Random(999)
+            stats = []
+            for it in train:
+                first, same = words_of(it, boxes_for(it, setting, rng))
+                stats.append(([it["labels"][i] for i in first], same))
+            tables = [t.double() for t in transitions(stats, len(labels))]
         for draw in range(noise_draws if set(views) & set(RANDOM_VIEWS) else 1):
             rng = random.Random(1000 + draw)
             for it in items:
@@ -100,6 +114,16 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                 counts.append(doc_counts(found, gold, it["multi"], it["seg"]))
                 if spans is not None:
                     spans.setdefault(setting, []).append(sorted(found))
+                if tables:
+                    first, same = words_of(it, batch["bbox"][0, 0].tolist())
+                    logp = logits[0, 0].float().log_softmax(-1)[first].double().cpu()
+                    paths = {"word": logp.argmax(1).tolist(), "chain": best_path(logp, same, tables[1]),
+                             "layout": best_path(logp, same, tables[0])}
+                    for name, y in paths.items():
+                        found = decode([labels[k] for k in to_tokens(y, first, n)[1:]], offset=1)
+                        out.setdefault(f"{setting}@{name}", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
+                        if spans is not None:
+                            spans.setdefault(f"{setting}@{name}", []).append(sorted(found))
         out[setting] = counts
     return out
 
@@ -203,7 +227,8 @@ def main(argv=None):
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
     spans = {} if a.save_spans else None
-    counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans)
+    counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans,
+                      train if a.paths else None)
     if head:
         counts.update(evaluate_links(model, head, compat, test, labels, tok.pad_token_id, device, spans=spans))
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],

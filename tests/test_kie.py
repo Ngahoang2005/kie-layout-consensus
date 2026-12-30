@@ -279,3 +279,14 @@ def test_link_weight_is_chosen_on_other_folds():
     choose_beta(runs)
     assert runs["seed0_fold0"]["counts"]["segment|chosen"] == c(1)  # fold 1 prefers weight 1
     assert runs["seed0_fold1"]["counts"]["segment|chosen"] == c(2)
+
+
+def test_layout_path_repairs_a_cut_inside_a_box():
+    from kie.paths import best_path, to_tokens, transitions
+    # labels: 0 O, 1 B, 2 I; an entity always fills its box
+    layout, chain = transitions([([1, 2, 2, 1, 2, 1], [False, True, True, False, True, False])] * 20, 3)
+    logp = torch.tensor([[0.02, 0.96, 0.02], [0.02, 0.58, 0.40], [0.02, 0.58, 0.40]]).log()
+    assert best_path(logp, [False, True, False], layout) == [1, 2, 1]
+    assert best_path(logp, [False, False, False], torch.zeros(2, 3, 3)) == logp.argmax(1).tolist()
+    assert chain[0].equal(chain[1]) and not layout[0].equal(layout[1])
+    assert to_tokens([1, 0, 2], [1, 3, 4], 6) == [0, 1, 2, 0, 2, 2]
