@@ -97,12 +97,12 @@ def main():
         print(f"\n95% interval of {a.method} - control, same setting")
         for name in runs:
             if name != a.method and set(runs[name]) & set(runs[a.method]):
-                for s in [s for s in settings if "+" not in s and s != "line" and "|" not in s and "@" not in s]:
+                for s in [s for s in settings if "+" not in s and s != "line" and "|" not in s and not s.endswith(("@word", "@chain"))]:
                     cells = []
                     for key in ("f1", "cross_segment_recall", "cross_segment_f1"):
                         lo, hi = bootstrap(runs[a.method], runs[name], s, key)
                         cells.append(f"{key} [{lo:+.2f}, {hi:+.2f}]")
-                    print(f"  vs {name:18s} {s:8s} " + "  ".join(cells))
+                    print(f"  vs {name:18s} {s:14s} " + "  ".join(cells))
     for name, by_seed in runs.items():
         for s in [s for s in settings if "@" in s and s in next(iter(by_seed.values()))["scores"]]:
             base = s.split("@")[0]
