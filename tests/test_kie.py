@@ -301,3 +301,31 @@ def test_channel_copies_the_engine():
     out = [ch.sample(words, random.Random(i)) for i in range(50)]
     assert sum(o[0] == o[1] for o in out) > 40 and sum(o[1] == o[2] for o in out) < 10
     assert max(o[2][2] for o in out) >= 101
+
+
+@pytest.mark.parametrize("kind", ["lilt", "layoutlm"])
+def test_other_models_take_long_pages(kind):
+    from transformers import AutoConfig, AutoModelForTokenClassification
+    torch.manual_seed(0)
+    size = {"max_position_embeddings": 16, "vocab_size": 60, "hidden_size": 48, "num_hidden_layers": 1,
+            "num_attention_heads": 2, "intermediate_size": 16, "num_labels": 5, "pad_token_id": 1 if kind == "lilt" else 0}
+    m = AutoModelForTokenClassification.from_config(AutoConfig.for_model(kind, **size)).eval()
+    b = collate([item()], ["segment", "word"], 1)
+    with torch.no_grad():
+        before = view_logits(m, b)
+        extend_positions(m, 40)
+        assert torch.allclose(before, view_logits(m, b), atol=1e-6)
+        long = item()
+        long["ids"], long["word_of"], long["labels"] = [long[k] * 3 for k in ("ids", "word_of", "labels")]
+        assert view_logits(m, collate([long], ["segment"], 1)).shape[2] == 39
+
+
+def test_group_view_keeps_the_grouping_and_repairs_the_boxes():
+    d = doc()
+    own = build_view(d, "word")
+    raw = [w["box"] for g in d["document"] for w in g["words"]]
+    shifted = [1, 1, 99, 30]
+    d["ocr_boxes"] = {"ocr": [shifted, shifted] + raw[2:]}
+    got = build_view(d, "ocr_group")
+    assert got[2:] == own[2:] and got[0] == got[1]
+    assert got[0] == [f(a, b) for f, a, b in zip((min, min, max, max), own[0], own[1])]

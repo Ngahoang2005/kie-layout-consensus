@@ -12,6 +12,9 @@ noisy    split, rotated and shifted segments (their "robustness" input)
 ocr      box of the text line found by a real OCR engine, Tesseract (scripts/make_ocr_boxes.py)
 paddle, easyocr   the same with two other engines, for testing on an engine not seen in training
 
+ocr_group, paddle_group   the engine's grouping of words, drawn with the annotated word boxes:
+         what is left of its errors when no box is shifted. The words it misses stay single.
+
 The parts of `noisy`, and one error it lacks, taken one at a time:
 
 split    segments cut into pieces, nothing moved
@@ -30,7 +33,7 @@ from functools import partial
 
 from .channel import union
 
-TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "split", "jitter", "merge")
+TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "split", "jitter", "merge", "ocr_group", "paddle_group")
 RANDOM_VIEWS = ("noisy", "split", "jitter", "merge")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
@@ -109,6 +112,18 @@ def ocr_view(doc, rng=None, engine="ocr"):
     if engine not in doc.get("ocr_boxes", {}):
         raise ValueError(f"{doc['uid']}: no {engine} boxes, see scripts/make_ocr_boxes.py")
     return [list(b) for b in doc["ocr_boxes"][engine]]
+
+
+def group_view(doc, rng=None, engine="ocr"):
+    words, groups = word_view(doc), {}
+    for i, b in enumerate(ocr_view(doc, engine=engine)):
+        groups.setdefault(tuple(b), []).append(i)
+    out = [None] * len(words)
+    for g in groups.values():
+        box = union([words[i] for i in g])
+        for i in g:
+            out[i] = list(box)
+    return out
 
 
 def channel_view(doc, rng=None):
@@ -213,6 +228,7 @@ def random_boundary_view(doc, rng=None):
 
 
 _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view,
+             "ocr_group": group_view, "paddle_group": partial(group_view, engine="paddle"),
              "ocr": ocr_view, "paddle": partial(ocr_view, engine="paddle"),
              "easyocr": partial(ocr_view, engine="easyocr"), "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}

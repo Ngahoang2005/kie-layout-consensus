@@ -8,6 +8,7 @@
 # links (joint types and links, kie/links.py) paths (decoding, kie/paths.py)
 # engines (train on or like one OCR engine, test on two or, with EVAL, three)
 # and cord (the same on CORD, see scripts/make_cord.py).
+# and why (which box errors cost what, for five kinds of training boxes).
 # ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
@@ -49,6 +50,15 @@ if [ "${RUNS:-main}" = engines ]; then
   for s in $SEEDS; do for k in 0 1 2 3 4; do
     for r in baseline_segment:segment random_ce:segment,random_boundary ocr_ce:segment,ocr channel_ce:segment,channel; do
       run_fold "${r%%:*}" "$s" "$k" --train_views "${r#*:}" --paths --eval "${EVAL:-segment,ocr,paddle}" "$@"
+    done
+  done; done
+  exit
+fi
+if [ "${RUNS:-main}" = why ]; then  # train on boxes A, test on boxes B, one kind of box error at a time
+  E="segment,word,ocr,paddle,ocr_group,paddle_group,split,jitter,merge"
+  for s in $SEEDS; do for k in 0 1 2 3 4; do
+    for r in baseline_segment:segment random_ce:segment,random_boundary word_ce:segment,word ocr_ce:segment,ocr paddle_ce:segment,paddle; do
+      run_fold "${r%%:*}" "$s" "$k" --train_views "${r#*:}" --paths --save_spans --noise_draws 2 --eval "$E" "$@"
     done
   done; done
   exit
