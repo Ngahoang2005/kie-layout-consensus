@@ -329,3 +329,35 @@ def test_group_view_keeps_the_grouping_and_repairs_the_boxes():
     got = build_view(d, "ocr_group")
     assert got[2:] == own[2:] and got[0] == got[1]
     assert got[0] == [f(a, b) for f, a, b in zip((min, min, max, max), own[0], own[1])]
+
+
+def test_cut_view_uses_no_annotation_and_keeps_words_covered():
+    d = doc()
+    raw = [w["box"] for g in d["document"] for w in g["words"]]
+    line = [min(b[0] for b in raw[:2]), min(b[1] for b in raw[:2]), max(b[2] for b in raw[:2]), max(b[3] for b in raw[:2])]
+    d["ocr_boxes"] = {"ocr": [line, line] + raw[2:]}
+    other = {**d, "label_entities": [], "document": [{"id": i, "box": b, "words": [w]} for i, (b, w) in
+                                                     enumerate(zip(raw, [w for g in d["document"] for w in g["words"]]))]}
+    seen = set()
+    for s in range(30):
+        got = build_view(d, "ocr_cut", random.Random(s))
+        assert got == build_view(other, "ocr_cut", random.Random(s))
+        assert all(o[0] <= w[0] and w[2] <= o[2] for o, w in zip(got, build_view(d, "word")))
+        seen.add(got[0] == got[1])
+    assert seen == {True, False}
+
+
+def test_agreement_scores():
+    import numpy as np
+    from scripts.agreement import aurc, fit_logistic, page_risk, threshold
+    right = np.array([True, True, False, False])
+    assert aurc(np.array([4., 3, 2, 1]), right) < aurc(np.array([1., 2, 3, 4]), right)
+    x = np.random.default_rng(0).normal(size=(400, 2))
+    f = fit_logistic(x, (x[:, 0] > 0).astype(float))
+    assert np.mean((f(x) > 0) == (x[:, 0] > 0)) > 0.95
+    # 99 pages of two entities, one wrong with a low score: at 10% nine wrong ones may be accepted
+    score, page = np.r_[np.ones(99) * 5, np.arange(99) / 99], np.r_[np.arange(99), np.arange(99)]
+    wrong = np.r_[np.zeros(99, bool), np.ones(99, bool)]
+    t = threshold(score, wrong, page, 0.10)
+    assert 0.05 < page_risk(score, wrong, page, t) <= 0.10
+    assert threshold(score, wrong, page, 0.001) == np.inf

@@ -49,6 +49,7 @@ def parse_args(argv=None):
     p.add_argument("--noise_draws", type=int, default=5)
     p.add_argument("--paths", action="store_true", help="also decode over words (kie/paths.py): view@word, @chain, @layout")
     p.add_argument("--save_spans", action="store_true", help="keep predicted entities, for scripts/error_report.py")
+    p.add_argument("--save_probs", action="store_true", help="keep word log-probabilities, for scripts/agreement.py (needs --paths)")
     p.add_argument("--save_model", action="store_true")
     a = p.parse_args(argv)
     a.train_views = a.train_views.split(",")
@@ -80,12 +81,15 @@ def autocast(device):
 
 
 @torch.no_grad()
-def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5, spans=None, train=None):
+def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5, spans=None, train=None, probs=None):
     """Return {setting: [per-page counts]}. Noisy settings are pooled over draws.
 
     With training pages in `train`, every single view v gets three more settings:
     v@word (label of the first token of each word), v@chain (best path with transitions that
     ignore the layout) and v@layout (transitions that know which words share a box).
+
+    A dict given as `probs` collects, for every page, single view and draw, the log-probabilities of
+    the first token of each word and the @chain labels, under "page|view|draw|p" and "...|y".
 
     A dict given as `spans` collects the predicted entities of every page and setting.
     """
@@ -121,6 +125,10 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                     logp = logits[0, 0].float().log_softmax(-1)[first].double().cpu()
                     paths = {"word": logp.argmax(1).tolist(), "chain": best_path(logp, same, tables[1]),
                              "layout": best_path(logp, same, tables[0])}
+                    if probs is not None:
+                        key = f"{it['doc']['uid']}|{setting}|{draw}"
+                        probs[key + "|p"], probs[key + "|y"] = logp.numpy().astype("float32"), np.array(paths["chain"], "int8")
+                        probs[f"{it['doc']['uid']}|gold"] = np.array([it["labels"][i] for i in first], "int8")
                     for name, y in paths.items():
                         found = decode([labels[k] for k in to_tokens(y, first, n)[1:]], offset=1)
                         out.setdefault(f"{setting}@{name}", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
@@ -233,8 +241,9 @@ def main(argv=None):
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
     spans = {} if a.save_spans else None
+    probs = {} if a.save_probs and a.paths else None
     counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans,
-                      train if a.paths else None)
+                      train if a.paths else None, probs)
     if head:
         counts.update(evaluate_links(model, head, compat, test, labels, tok.pad_token_id, device, spans=spans))
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
@@ -246,6 +255,8 @@ def main(argv=None):
         pages = [{"uid": t["doc"]["uid"], "gold": sorted(decode([labels[y] for y in t["labels"][1:]], offset=1)),
                   "multi": sorted(t["multi"]), "seg": t["seg"]} for t in test]
         (out / "spans.json").write_text(json.dumps({"pages": pages, "pred": spans}))
+    if probs is not None:
+        np.savez_compressed(out / "probs.npz", labels=np.array(labels), **probs)
     if a.save_model:
         model.save_pretrained(out / "model")
     for k, s in result["scores"].items():

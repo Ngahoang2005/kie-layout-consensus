@@ -4,9 +4,10 @@ Tesseract reads the page image. Each annotated word takes the box of the OCR tex
 line that covers it best, or keeps its own box when no OCR word covers it. Text
 and labels stay as annotated, so only the segment boxes come from the engine.
 
-Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json [tesseract | paddle | easyocr]
+Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json [tesseract | paddle | easyocr | doctr]
 Needs tesseract 5, or `pip install rapidocr-onnxruntime` (PP-OCR text detector),
-or `pip install easyocr` (CRAFT). The last two give line boxes, not word boxes.
+`pip install easyocr` (CRAFT) or `pip install python-doctr` (DBNet, with docTR's own grouping of
+words into lines). Paddle and EasyOCR give line boxes, not word boxes.
 """
 import csv
 import io
@@ -48,7 +49,10 @@ def ocr_words(path, width, height):
 
 
 def detector(name):
-    """Function from an RGB array to line boxes."""
+    """Function from an RGB array to line boxes, or for docTR its whole predictor."""
+    if name == "doctr":
+        from doctr.models import ocr_predictor
+        return ocr_predictor(pretrained=True)
     if name == "paddle":
         from rapidocr_onnxruntime import RapidOCR
         engine = RapidOCR()
@@ -63,6 +67,15 @@ def detector(name):
     return lines
 
 
+def doctr_words(path, width, height, model):
+    """Same output as ocr_words."""
+    img = Image.open(path).convert("RGB")
+    k = scale_for(img)
+    page = model([np.array(img.resize((img.width * k, img.height * k), Image.LANCZOS))]).pages[0]
+    return [((b, l), [w.geometry[0][0] * width, w.geometry[0][1] * height, w.geometry[1][0] * width, w.geometry[1][1] * height])
+            for b, block in enumerate(page.blocks) for l, line in enumerate(block.lines) for w in line.words]
+
+
 def ocr_lines(path, width, height, detect):
     """Same output as ocr_words, with one box per line."""
     img = Image.open(path).convert("RGB")
@@ -73,7 +86,7 @@ def ocr_lines(path, width, height, detect):
 
 
 def page_boxes(root, doc, detect=None):
-    read = ocr_lines if detect else ocr_words
+    read = ocr_words if detect is None else ocr_lines if detect.__class__.__name__ == "function" else doctr_words
     words = read(root / doc["img"]["fname"], doc["img"]["width"], doc["img"]["height"], *([detect] if detect else []))
     lines = defaultdict(list)
     for key, box in words:

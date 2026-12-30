@@ -10,10 +10,13 @@ line     box of a text line rebuilt from word boxes only, so it needs no
          segment annotation and is available at test time
 noisy    split, rotated and shifted segments (their "robustness" input)
 ocr      box of the text line found by a real OCR engine, Tesseract (scripts/make_ocr_boxes.py)
-paddle, easyocr   the same with two other engines, for testing on an engine not seen in training
+paddle, easyocr, doctr   the same with other engines
 
 ocr_group, paddle_group   the engine's grouping of words, drawn with the annotated word boxes:
          what is left of its errors when no box is shifted. The words it misses stay single.
+
+ocr_cut, paddle_cut, doctr_cut   the engine's boxes, cut and joined again at random without
+         any annotation: the cheap alternative to asking a second engine
 
 The parts of `noisy`, and one error it lacks, taken one at a time:
 
@@ -33,8 +36,9 @@ from functools import partial
 
 from .channel import union
 
-TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "split", "jitter", "merge", "ocr_group", "paddle_group")
-RANDOM_VIEWS = ("noisy", "split", "jitter", "merge")
+TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
+              "ocr_cut", "paddle_cut", "doctr_cut")
+RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
@@ -123,6 +127,25 @@ def group_view(doc, rng=None, engine="ocr"):
         box = union([words[i] for i in g])
         for i in g:
             out[i] = list(box)
+    return out
+
+
+def cut_view(doc, rng=None, engine="ocr", rate=0.3):
+    """Each gap inside a box is cut, and each one between close neighbours on a line joined, with this rate."""
+    rng, words, boxes, out, start = rng or random, word_view(doc), ocr_view(doc, engine=engine), [], 0
+    for i in range(1, len(words) + 1):
+        if i < len(words):
+            a, b = words[i - 1], words[i]
+            height = max(1, min(a[3] - a[1], b[3] - b[1]))
+            near = min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * height and -height <= b[0] - a[2] <= 3 * height
+            cut = boxes[i - 1] != boxes[i]
+            if (near or not cut) and rng.random() < rate:
+                cut = not cut
+        if i == len(words) or cut:
+            same = all(boxes[k] == boxes[start] for k in range(start, i))
+            whole = same and sum(b == boxes[start] for b in boxes) == i - start
+            out += [list(boxes[start] if whole else union(words[start:i])) for _ in range(i - start)]
+            start = i
     return out
 
 
@@ -230,7 +253,9 @@ def random_boundary_view(doc, rng=None):
 _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view,
              "ocr_group": group_view, "paddle_group": partial(group_view, engine="paddle"),
              "ocr": ocr_view, "paddle": partial(ocr_view, engine="paddle"),
-             "easyocr": partial(ocr_view, engine="easyocr"), "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
+             "easyocr": partial(ocr_view, engine="easyocr"), "doctr": partial(ocr_view, engine="doctr"),
+             "ocr_cut": cut_view, "paddle_cut": partial(cut_view, engine="paddle"), "doctr_cut": partial(cut_view, engine="doctr"),
+              "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
 
 

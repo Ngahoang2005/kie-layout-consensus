@@ -11,7 +11,8 @@ from .links import span_targets
 from .views import build_view
 
 OCR_DIR = Path(__file__).resolve().parents[1] / "ocr"  # a data folder may hold its own ocr/
-OCR_FILES = {"ocr": "tesseract_lines.json", "paddle": "paddle_lines.json", "easyocr": "easyocr_lines.json"}
+OCR_FILES = {"ocr": "tesseract_lines.json", "paddle": "paddle_lines.json", "easyocr": "easyocr_lines.json",
+             "doctr": "doctr_lines.json"}
 
 
 def load_docs(root, split):
