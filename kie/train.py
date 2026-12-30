@@ -16,7 +16,7 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 from .data import collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .model import build_model, consensus_loss, consensus_predict, view_logits
-from .views import TRAIN_ONLY_VIEWS, VIEWS
+from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS
 
 # "a+b" means the views are combined by consensus_predict.
 EVAL_SETTINGS = ("segment", "word", "line", "noisy", "word+line", "segment+word", "segment+word+line")
@@ -40,11 +40,12 @@ def parse_args(argv=None):
     p.add_argument("--fold", type=int, choices=range(5), help="hold out fold K of 5 inside the training set")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
+    p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
     p.add_argument("--noise_draws", type=int, default=5)
     p.add_argument("--save_model", action="store_true")
     a = p.parse_args(argv)
     a.train_views = a.train_views.split(",")
-    unknown = set(a.train_views) - set(VIEWS)
+    unknown = (set(a.train_views) | set(a.eval.replace("+", ",").split(","))) - set(VIEWS)
     if unknown:
         p.error(f"unknown views: {sorted(unknown)}")
     if a.holdout and a.fold is not None:
@@ -80,7 +81,7 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
         views, counts = setting.split("+"), []
         if set(views) & set(TRAIN_ONLY_VIEWS):
             raise ValueError(f"{setting}: a view built from labels cannot be tested on")
-        for draw in range(noise_draws if "noisy" in views else 1):
+        for draw in range(noise_draws if set(views) & set(RANDOM_VIEWS) else 1):
             rng = random.Random(1000 + draw)
             for it in items:
                 batch = to_device(collate([it], views, pad_id, rng), device)
@@ -146,7 +147,7 @@ def main(argv=None):
 
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
-    counts = evaluate(model, test, labels, tok.pad_token_id, device, noise_draws=a.noise_draws)
+    counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws)
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
               "scores": {k: scores(c) for k, c in counts.items()}, "counts": counts}
     out = Path(a.out)

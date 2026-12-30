@@ -9,6 +9,13 @@ word     the word's own box ("generalization" input of Zhang et al., EACL 2026)
 line     box of a text line rebuilt from word boxes only, so it needs no
          segment annotation and is available at test time
 noisy    split, rotated and shifted segments (their "robustness" input)
+ocr      box of the text line found by a real OCR engine (scripts/make_ocr_boxes.py)
+
+The parts of `noisy`, and one error it lacks, taken one at a time:
+
+split    segments cut into pieces, nothing moved
+jitter   segments shifted, nothing cut
+merge    close neighbouring segments joined at random
 
 Two more views exist for training only:
 
@@ -18,7 +25,8 @@ random_boundary  as many cuts and merges per page, placed without the labels
 import math
 import random
 
-TEST_VIEWS = ("segment", "word", "line", "noisy")
+TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "split", "jitter", "merge")
+RANDOM_VIEWS = ("noisy", "split", "jitter", "merge")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
@@ -97,6 +105,41 @@ def noisy_view(doc, rng=None):
     return out
 
 
+def ocr_view(doc, rng=None):
+    if "ocr_boxes" not in doc:
+        raise ValueError(f"{doc['uid']}: no OCR boxes, see scripts/make_ocr_boxes.py")
+    return [list(b) for b in doc["ocr_boxes"]]
+
+
+def split_view(doc, rng=None):
+    """Same cuts as noisy_view."""
+    rng, out = rng or random, []
+    for seg in doc["document"]:
+        words, start = seg["words"], 0
+        while start < len(words):
+            end = min(len(words), start + max(1, round(rng.expovariate(0.1))))
+            box = union([w["box"] for w in words[start:end]])
+            out += [list(box) for _ in range(end - start)]
+            start = end
+    return out
+
+
+def jitter_view(doc, rng=None):
+    """Same shifts as noisy_view, on whole segments."""
+    rng, out = rng or random, []
+    for seg in doc["document"]:
+        b = [c + rng.gauss(0, rng.uniform(5, 20)) for c in seg["box"]]
+        b = [min(b[0], b[2]), min(b[1], b[3]), max(b[0], b[2]), max(b[1], b[3])]
+        out += [list(b) for _ in seg["words"]]
+    return out
+
+
+def merge_view(doc, rng=None, rate=0.5):
+    """Under-segmentation: a boundary between close neighbours vanishes with this rate."""
+    rng = rng or random
+    return _regroup(doc, [cut and not (can_merge and rng.random() < rate) for _, cut, can_merge in _gaps(doc)])
+
+
 def _gaps(doc):
     """One entry per pair of consecutive words: (kind, has_boundary, can_merge).
 
@@ -164,6 +207,7 @@ def random_boundary_view(doc, rng=None):
 
 
 _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view,
+             "ocr": ocr_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
 
 

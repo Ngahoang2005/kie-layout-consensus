@@ -193,3 +193,15 @@ def test_merged_folds_keep_noise_draws_aligned():
     r = merge_folds({"seed0_fold0": fold([1, 2]), "seed0_fold1": fold([3])})["seed0"]
     assert r["uids"] == [1, 2, 3]
     assert [(x["tp"], x["pred"]) for x in r["counts"]["noisy"]] == [(1, 0), (2, 0), (3, 0), (1, 1), (2, 1), (3, 1)]
+
+
+def test_single_error_views():
+    d = doc()
+    seg = build_view(d, "segment")
+    jitter = build_view(d, "jitter", random.Random(0))
+    assert jitter[0] == jitter[1] and jitter != seg  # moved, never cut
+    merged = [build_view(d, "merge", random.Random(i)) for i in range(20)]
+    assert any(m[2] == m[3] for m in merged) and any(m[2] != m[3] for m in merged)
+    assert all(m[0] == m[1] for m in merged)
+    with pytest.raises(ValueError):
+        build_view(d, "ocr")

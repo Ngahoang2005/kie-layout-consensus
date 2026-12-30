@@ -11,7 +11,8 @@ python -m pytest -q tests            # no download needed
 scripts/get_data.sh                  # EC-FUNSD
 SEEDS=0 scripts/run_ablation.sh runs/smoke --limit 4 --steps 5 --batch 2
 scripts/run_ablation.sh runs/dev --holdout 30     # tune here: pages held out of the training set
-RUNS=cv scripts/run_ablation.sh runs/cv                # or 5-fold inside the training set, four main runs
+RUNS=cv scripts/run_ablation.sh runs/cv           # or 5-fold inside the training set, four main runs
+RUNS=robust scripts/run_ablation.sh runs/robust   # 5-fold, one test per kind of box error
 scripts/run_ablation.sh runs/test                 # then once on the test set
 python scripts/summarize.py runs/test
 ```
@@ -41,3 +42,5 @@ keeps the word order of the dataset, which follows the annotated segments.
 - The entity decoding rule and the noisy-layout setting follow Zhang et al., Findings of EACL 2026
   ([paper](https://aclanthology.org/2026.findings-eacl.1/), [code](https://github.com/chongzhangFDU/ROOR)), re-implemented.
 - Backbone: LayoutLMv3 (Huang et al., 2022); its weights have their own licence.
+
+`ocr/tesseract_lines.json` holds, for every EC-FUNSD word, the box of the text line that Tesseract 5.3.4 found on the page image (`scripts/make_ocr_boxes.py`). It is derived from EC-FUNSD (CC BY 4.0).

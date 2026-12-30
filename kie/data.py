@@ -9,11 +9,18 @@ from PIL import Image
 
 from .views import build_view
 
+OCR_BOXES = Path(__file__).resolve().parents[1] / "ocr" / "tesseract_lines.json"
+
 
 def load_docs(root, split):
     root = Path(root)
     names = (root / f"data.{split}.txt").read_text().split()
-    return [json.loads((root / "jsons" / n).read_text()) for n in names]
+    docs = [json.loads((root / "jsons" / n).read_text()) for n in names]
+    ocr = json.loads(OCR_BOXES.read_text()) if OCR_BOXES.exists() else {}
+    for d in docs:
+        if d["uid"] in ocr:
+            d["ocr_boxes"] = ocr[d["uid"]]
+    return docs
 
 
 def label_list(root):

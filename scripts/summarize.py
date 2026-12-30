@@ -75,7 +75,7 @@ def main():
         print(f"\n95% interval of {a.method} - control, same setting")
         for name in runs:
             if name != a.method and set(runs[name]) & set(runs[a.method]):
-                for s in ("segment", "word", "noisy"):
+                for s in [s for s in settings if "+" not in s and s != "line"]:
                     cells = []
                     for key in ("f1", "cross_segment_recall", "cross_segment_f1"):
                         lo, hi = bootstrap(runs[a.method], runs[name], s, key)
