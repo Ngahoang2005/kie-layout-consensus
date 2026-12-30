@@ -205,3 +205,17 @@ def test_single_error_views():
     assert all(m[0] == m[1] for m in merged)
     with pytest.raises(ValueError):
         build_view(d, "ocr")
+
+
+def test_error_report_kinds_and_repair():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from error_report import kind_of, repair
+    pred = {("a", 0, 2), ("a", 2, 4), ("q", 5, 6), ("a", 7, 9)}
+    assert kind_of(("a", 0, 4), pred) == "split"
+    assert kind_of(("a", 5, 6), pred) == "type"
+    assert kind_of(("a", 7, 8), pred) == "merged"
+    assert kind_of(("a", 8, 10), pred) == "overlap"
+    assert kind_of(("a", 10, 11), pred) == "missed"
+    assert repair({("a", 0, 4)}, pred, "split") == {("a", 0, 4), ("q", 5, 6), ("a", 7, 9)}

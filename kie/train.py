@@ -42,6 +42,7 @@ def parse_args(argv=None):
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
     p.add_argument("--noise_draws", type=int, default=5)
+    p.add_argument("--save_spans", action="store_true", help="keep predicted entities, for scripts/error_report.py")
     p.add_argument("--save_model", action="store_true")
     a = p.parse_args(argv)
     a.train_views = a.train_views.split(",")
@@ -73,8 +74,11 @@ def autocast(device):
 
 
 @torch.no_grad()
-def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5):
-    """Return {setting: [per-page counts]}. Noisy settings are pooled over draws."""
+def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise_draws=5, spans=None):
+    """Return {setting: [per-page counts]}. Noisy settings are pooled over draws.
+
+    A dict given as `spans` collects the predicted entities of every page and setting.
+    """
     model.eval()
     out = {}
     for setting in settings:
@@ -90,7 +94,10 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                 pred = consensus_predict(logits)[0].tolist()
                 n = len(it["ids"])
                 gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
-                counts.append(doc_counts(decode([labels[y] for y in pred[1:n]], offset=1), gold, it["multi"], it["seg"]))
+                found = decode([labels[y] for y in pred[1:n]], offset=1)
+                counts.append(doc_counts(found, gold, it["multi"], it["seg"]))
+                if spans is not None:
+                    spans.setdefault(setting, []).append(sorted(found))
         out[setting] = counts
     return out
 
@@ -147,12 +154,17 @@ def main(argv=None):
 
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
-    counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws)
+    spans = {} if a.save_spans else None
+    counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans)
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
               "scores": {k: scores(c) for k, c in counts.items()}, "counts": counts}
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "result.json").write_text(json.dumps(result))
+    if spans is not None:
+        pages = [{"uid": t["doc"]["uid"], "gold": sorted(decode([labels[y] for y in t["labels"][1:]], offset=1)),
+                  "multi": sorted(t["multi"]), "seg": t["seg"]} for t in test]
+        (out / "spans.json").write_text(json.dumps({"pages": pages, "pred": spans}))
     if a.save_model:
         model.save_pretrained(out / "model")
     for k, s in result["scores"].items():
