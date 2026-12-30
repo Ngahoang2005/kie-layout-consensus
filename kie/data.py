@@ -10,17 +10,19 @@ from PIL import Image
 from .links import span_targets
 from .views import build_view
 
-OCR_BOXES = Path(__file__).resolve().parents[1] / "ocr" / "tesseract_lines.json"
+OCR_BOXES = {v: Path(__file__).resolve().parents[1] / "ocr" / f"{n}_lines.json"
+             for v, n in (("ocr", "tesseract"), ("paddle", "paddle"), ("easyocr", "easyocr"))}
 
 
 def load_docs(root, split):
     root = Path(root)
     names = (root / f"data.{split}.txt").read_text().split()
     docs = [json.loads((root / "jsons" / n).read_text()) for n in names]
-    ocr = json.loads(OCR_BOXES.read_text()) if OCR_BOXES.exists() else {}
-    for d in docs:
-        if d["uid"] in ocr:
-            d["ocr_boxes"] = ocr[d["uid"]]
+    for view, path in OCR_BOXES.items():
+        ocr = json.loads(path.read_text()) if path.exists() else {}
+        for d in docs:
+            if d["uid"] in ocr:
+                d.setdefault("ocr_boxes", {})[view] = ocr[d["uid"]]
     return docs
 
 

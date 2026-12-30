@@ -9,7 +9,8 @@ word     the word's own box ("generalization" input of Zhang et al., EACL 2026)
 line     box of a text line rebuilt from word boxes only, so it needs no
          segment annotation and is available at test time
 noisy    split, rotated and shifted segments (their "robustness" input)
-ocr      box of the text line found by a real OCR engine (scripts/make_ocr_boxes.py)
+ocr      box of the text line found by a real OCR engine, Tesseract (scripts/make_ocr_boxes.py)
+paddle, easyocr   the same with two other engines, for testing on an engine not seen in training
 
 The parts of `noisy`, and one error it lacks, taken one at a time:
 
@@ -17,25 +18,24 @@ split    segments cut into pieces, nothing moved
 jitter   segments shifted, nothing cut
 merge    close neighbouring segments joined at random
 
-Two more views exist for training only:
+Three more views exist for training only:
 
 boundary         segments re-cut so that box edges say less about entity edges
 random_boundary  as many cuts and merges per page, placed without the labels
+channel          groupings sampled from a model of what Tesseract does (kie/channel.py)
 """
 import math
 import random
+from functools import partial
 
-TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "split", "jitter", "merge")
+from .channel import union
+
+TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "split", "jitter", "merge")
 RANDOM_VIEWS = ("noisy", "split", "jitter", "merge")
-TRAIN_ONLY_VIEWS = ("boundary", "random_boundary")
+TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
 SEGMENT_FREE_VIEWS = ("word", "line")
-
-
-def union(boxes):
-    x0, y0, x1, y1 = zip(*boxes)
-    return [min(x0), min(y0), max(x1), max(y1)]
 
 
 def _words(doc):
@@ -105,10 +105,16 @@ def noisy_view(doc, rng=None):
     return out
 
 
-def ocr_view(doc, rng=None):
-    if "ocr_boxes" not in doc:
-        raise ValueError(f"{doc['uid']}: no OCR boxes, see scripts/make_ocr_boxes.py")
-    return [list(b) for b in doc["ocr_boxes"]]
+def ocr_view(doc, rng=None, engine="ocr"):
+    if engine not in doc.get("ocr_boxes", {}):
+        raise ValueError(f"{doc['uid']}: no {engine} boxes, see scripts/make_ocr_boxes.py")
+    return [list(b) for b in doc["ocr_boxes"][engine]]
+
+
+def channel_view(doc, rng=None):
+    if "channel" not in doc:
+        raise ValueError("fit kie.channel.Channel on the training pages first")
+    return doc["channel"].sample(word_view(doc), rng)
 
 
 def split_view(doc, rng=None):
@@ -207,7 +213,8 @@ def random_boundary_view(doc, rng=None):
 
 
 _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noisy": noisy_view,
-             "ocr": ocr_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
+             "ocr": ocr_view, "paddle": partial(ocr_view, engine="paddle"),
+             "easyocr": partial(ocr_view, engine="easyocr"), "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
 
 

@@ -4,7 +4,9 @@ Tesseract reads the page image. Each annotated word takes the box of the OCR tex
 line that covers it best, or keeps its own box when no OCR word covers it. Text
 and labels stay as annotated, so only the segment boxes come from the engine.
 
-Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json   (needs tesseract 5)
+Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json [tesseract | paddle | easyocr]
+Needs tesseract 5, or `pip install rapidocr-onnxruntime` (PP-OCR text detector),
+or `pip install easyocr` (CRAFT). The last two give line boxes, not word boxes.
 """
 import csv
 import io
@@ -15,6 +17,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,8 +43,33 @@ def ocr_words(path, width, height):
     return out
 
 
-def page_boxes(root, doc):
-    words = ocr_words(root / doc["img"]["fname"], doc["img"]["width"], doc["img"]["height"])
+def detector(name):
+    """Function from an RGB array to line boxes."""
+    if name == "paddle":
+        from rapidocr_onnxruntime import RapidOCR
+        engine = RapidOCR()
+        quads = lambda img: [r[0] for r in engine(img, use_det=True, use_cls=False, use_rec=False)[0] or []]
+        return lambda img: [union([tuple(p) * 2 for p in quad]) for quad in quads(img)]
+    import easyocr
+    engine = easyocr.Reader(["en"], gpu=False, recognizer=False, verbose=False)
+
+    def lines(img):
+        flat, free = engine.detect(img)
+        return [[x0, y0, x1, y1] for x0, x1, y0, y1 in flat[0]] + [union([tuple(p) * 2 for p in quad]) for quad in free[0]]
+    return lines
+
+
+def ocr_lines(path, width, height, detect):
+    """Same output as ocr_words, with one box per line."""
+    img = Image.open(path).convert("RGB")
+    big = np.array(img.resize((img.width * SCALE, img.height * SCALE), Image.LANCZOS))
+    sx, sy = width / big.shape[1], height / big.shape[0]
+    return [(i, [float(b[0]) * sx, float(b[1]) * sy, float(b[2]) * sx, float(b[3]) * sy]) for i, b in enumerate(detect(big))]
+
+
+def page_boxes(root, doc, detect=None):
+    read = ocr_lines if detect else ocr_words
+    words = read(root / doc["img"]["fname"], doc["img"]["width"], doc["img"]["height"], *([detect] if detect else []))
     lines = defaultdict(list)
     for key, box in words:
         lines[key].append(box)
@@ -61,8 +89,13 @@ def page_boxes(root, doc):
 def main():
     root = Path(sys.argv[1])
     docs = load_docs(root, "train") + load_docs(root, "val")
-    with ThreadPoolExecutor(4) as pool:
-        pages = list(pool.map(lambda d: page_boxes(root, d), docs))
+    engine = sys.argv[3] if len(sys.argv) > 3 else "tesseract"
+    if engine == "tesseract":
+        with ThreadPoolExecutor(4) as pool:
+            pages = list(pool.map(lambda d: page_boxes(root, d), docs))
+    else:
+        detect = detector(engine)
+        pages = [page_boxes(root, d, detect) for d in docs]
     total = sum(len(b) for _, b, _ in pages)
     print(f"{len(pages)} pages, {total} words, {100 * sum(m for *_, m in pages) / total:.1f}% not covered by the engine")
     Path(sys.argv[2]).write_text(json.dumps({u: b for u, b, _ in pages}, separators=(",", ":")))

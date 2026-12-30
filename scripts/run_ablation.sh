@@ -5,7 +5,8 @@
 #   5-fold round: RUNS=cv scripts/run_ablation.sh runs/cv
 # RUNS picks a set of runs: main (default), boundary, or, with 5 folds in
 # the training set, cv, robust (one test per kind of box error)
-# links (joint types and links, kie/links.py) and paths (decoding, kie/paths.py).
+# links (joint types and links, kie/links.py) paths (decoding, kie/paths.py)
+# and engines (train on or like one OCR engine, test on two or, with EVAL, three).
 # ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
@@ -40,6 +41,14 @@ if [ "${RUNS:-main}" = links ]; then
   for s in $SEEDS; do for k in 0 1 2 3 4; do
     run_fold baseline_segment "$s" "$k" --train_views segment --eval segment --save_spans "$@"
     run_fold links "$s" "$k" --train_views segment --link "${LINK:-0.5}" --eval segment --save_spans "$@"
+  done; done
+  exit
+fi
+if [ "${RUNS:-main}" = engines ]; then
+  for s in $SEEDS; do for k in 0 1 2 3 4; do
+    for r in baseline_segment:segment random_ce:segment,random_boundary ocr_ce:segment,ocr channel_ce:segment,channel; do
+      run_fold "${r%%:*}" "$s" "$k" --train_views "${r#*:}" --paths --eval "${EVAL:-segment,ocr,paddle}" "$@"
+    done
   done; done
   exit
 fi

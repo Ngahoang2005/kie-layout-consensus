@@ -290,3 +290,14 @@ def test_layout_path_repairs_a_cut_inside_a_box():
     assert best_path(logp, [False, False, False], torch.zeros(2, 3, 3)) == logp.argmax(1).tolist()
     assert chain[0].equal(chain[1]) and not layout[0].equal(layout[1])
     assert to_tokens([1, 0, 2], [1, 3, 4], 6) == [0, 1, 2, 0, 2, 2]
+
+
+def test_channel_copies_the_engine():
+    from kie.channel import Channel
+    # words 10 high; the engine joins gaps of 2 and cuts gaps of 40, and its boxes are 1 wider on the right
+    words = [[0, 0, 20, 10], [22, 0, 40, 10], [80, 0, 100, 10]]
+    engine = [[0, 0, 41, 10], [0, 0, 41, 10], [80, 0, 101, 10]]
+    ch = Channel([(words, engine)] * 50, spread=0)
+    out = [ch.sample(words, random.Random(i)) for i in range(50)]
+    assert sum(o[0] == o[1] for o in out) > 40 and sum(o[1] == o[2] for o in out) < 10
+    assert max(o[2][2] for o in out) >= 101

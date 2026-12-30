@@ -41,6 +41,7 @@ keeps the word order of the dataset, which follows the annotated segments.
 - Data: [EC-FUNSD](https://github.com/chongzhangFDU/ROOR-Datasets) (CC BY 4.0), built on FUNSD. Not included here.
 - The entity decoding rule and the noisy-layout setting follow Zhang et al., Findings of EACL 2026
   ([paper](https://aclanthology.org/2026.findings-eacl.1/), [code](https://github.com/chongzhangFDU/ROOR)), re-implemented.
+- CORD v2 (CC BY 4.0, Park et al., 2019) is converted by `scripts/make_cord.py`. Not included here.
 - Backbone: LayoutLMv3 (Huang et al., 2022); its weights have their own licence.
 
-`ocr/tesseract_lines.json` holds, for every EC-FUNSD word, the box of the text line that Tesseract 5.3.4 found on the page image (`scripts/make_ocr_boxes.py`). It is derived from EC-FUNSD (CC BY 4.0).
+`ocr/tesseract_lines.json` holds, for every EC-FUNSD word, the box of the text line that Tesseract 5.3.4 found on the page image (`scripts/make_ocr_boxes.py`); `ocr/paddle_lines.json` holds the same for the PP-OCR text detector (rapidocr-onnxruntime 1.2.3). They are derived from EC-FUNSD (CC BY 4.0).

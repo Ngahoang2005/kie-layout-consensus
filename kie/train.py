@@ -13,12 +13,13 @@ import numpy as np
 import torch
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
+from .channel import Channel
 from .data import boxes_for, collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
-from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS
+from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
 
 # "a+b" means the views are combined by consensus_predict.
 EVAL_SETTINGS = ("segment", "word", "line", "noisy", "word+line", "segment+word", "segment+word+line")
@@ -182,6 +183,10 @@ def main(argv=None):
         train, test = fold_split(train, a.fold)
     if a.limit:
         train, test = train[:a.limit], test[:a.limit]
+    if "channel" in a.train_views:
+        channel = Channel([(word_view(d), d["ocr_boxes"]["ocr"]) for d in train])
+        for d in train:
+            d["channel"] = channel
     prep = lambda docs: [dict(encode(d, tok, labels, a.max_len), image=load_image(a.data, d)) for d in docs]
     train, test = prep(train), prep(test)
 
