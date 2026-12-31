@@ -10,6 +10,7 @@
 # and cord (the same on CORD, see scripts/make_cord.py).
 # and why (which box errors cost what, for five kinds of training boxes).
 # agree and words save word probabilities for scripts/agreement.py.
+# few trains on 10, 25 and 50% of the labels.
 # ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
@@ -62,6 +63,13 @@ if [ "${RUNS:-main}" = why ]; then  # train on boxes A, test on boxes B, one kin
       run_fold "${r%%:*}" "$s" "$k" --train_views "${r#*:}" --paths --save_spans --noise_draws 2 --eval "$E" "$@"
     done
   done; done
+  exit
+fi
+if [ "${RUNS:-main}" = few ]; then  # few labelled pages; run once per backbone, then scripts/pseudo_labels.py
+  for f in ${FRACS:-0.1 0.25 0.5}; do for s in $SEEDS; do for k in 0 1 2 3 4; do
+    run_fold "${NAME:-model}_$f" "$s" "$k" --label_frac "$f" --train_views segment,word --paths --save_probs --noise_draws 3 \
+      --eval segment,word,ocr,paddle --unlabelled_eval word,ocr,paddle,doctr,ocr_cut "$@"
+  done; done; done
   exit
 fi
 if [ "${RUNS:-main}" = words ]; then  # the control for agree: engine boxes split into words, one pass

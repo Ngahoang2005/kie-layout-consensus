@@ -50,6 +50,14 @@ def fold_split(docs, k, n_folds=5, seed=0):
     return [d for i, d in enumerate(docs) if i not in dev], [docs[i] for i in sorted(dev)]
 
 
+def label_split(docs, frac, seed):
+    """Keep the labels of a fraction of the pages. Smaller fractions are subsets of larger ones."""
+    idx = sorted(range(len(docs)), key=lambda i: docs[i]["uid"])
+    random.Random(1000 + seed).shuffle(idx)
+    keep = set(idx[:max(2, round(frac * len(docs)))])
+    return [d for i, d in enumerate(docs) if i in keep], [d for i, d in enumerate(docs) if i not in keep]
+
+
 def encode(doc, tokenizer, labels, max_len):
     """Tokenise once. Boxes are added per view by `boxes_for`."""
     ids, word_of, span = [tokenizer.cls_token_id], [-1], {}

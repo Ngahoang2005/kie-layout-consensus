@@ -367,3 +367,21 @@ def test_line_is_split_in_proportion_to_word_length():
     from scripts.make_ocr_boxes import share, split_line
     assert split_line([0, 0, 60, 10], [2, 3]) == [[0, 0, 20, 10], [30, 0, 60, 10]]
     assert share([0, 0, 10, 10], [5, 0, 7, 10]) == 1 and share([0, 0, 10, 10], [20, 0, 30, 10]) == 0
+
+
+def test_label_fractions_are_nested():
+    from kie.data import label_split
+    docs = [{"uid": str(i)} for i in range(40)]
+    small, rest = label_split(docs, 0.1, 3)
+    large, _ = label_split(docs, 0.5, 3)
+    ids = lambda x: {d["uid"] for d in x}
+    assert len(small) == 4 and ids(small) < ids(large) and not ids(small) & ids(rest) and len(small) + len(rest) == 40
+
+
+def test_pseudo_label_scores():
+    import numpy as np
+    from scripts.pseudo_labels import boundary, types
+    # labels O, B-q, I-q, B-a, I-a: words 0-1 are one entity of type q, word 2 is outside
+    p = np.array([[.1, .8, 0, .1, 0], [.1, 0, .9, 0, 0], [.7, .1, .1, .1, 0]])
+    assert boundary(p, 0, 2) == pytest.approx(.9 * .9 * .9)
+    assert types(p, 0, 2)[0] > 0.99

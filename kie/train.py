@@ -14,7 +14,7 @@ import torch
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from .channel import Channel
-from .data import boxes_for, collate, encode, fold_split, holdout_split, label_list, load_docs, load_image
+from .data import boxes_for, collate, encode, fold_split, holdout_split, label_list, label_split, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
@@ -43,6 +43,8 @@ def parse_args(argv=None):
     p.add_argument("--max_len", type=int, default=1024)
     p.add_argument("--holdout", type=int, default=0)
     p.add_argument("--fold", type=int, choices=range(5), help="hold out fold K of 5 inside the training set")
+    p.add_argument("--label_frac", type=float, default=1.0, help="train on this part of the training pages only")
+    p.add_argument("--unlabelled_eval", default="", help="comma list of views to predict on the other training pages (with --save_probs)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
@@ -192,6 +194,10 @@ def main(argv=None):
         train, test = fold_split(train, a.fold)
     if a.limit:
         train, test = train[:a.limit], test[:a.limit]
+    rest_pages = []
+    if a.label_frac < 1:  # the same pages for every seed and model
+        train, rest_pages = label_split(train, a.label_frac, a.fold or 0)
+        print(f"{len(train)} labelled pages, {len(rest_pages)} without labels", flush=True)
     if "channel" in a.train_views:
         channel = Channel([(word_view(d), d["ocr_boxes"][a.channel_from]) for d in train])
         for d in train:
@@ -257,6 +263,13 @@ def main(argv=None):
         (out / "spans.json").write_text(json.dumps({"pages": pages, "pred": spans}))
     if probs is not None:
         np.savez_compressed(out / "probs.npz", labels=np.array(labels), **probs)
+        if rest_pages and a.unlabelled_eval:  # gold labels are used only to measure
+            probs = {}
+            found = evaluate(model, prep(rest_pages), labels, tok.pad_token_id, device, a.unlabelled_eval.split(","), a.noise_draws,
+                             None, train, probs)
+            np.savez_compressed(out / "unlabelled.npz", labels=np.array(labels), **probs)
+            for k, c in found.items():
+                print(f"unlabelled {k:20s} F1 {scores(c)['f1']:.2f}")
     if a.save_model:
         model.save_pretrained(out / "model")
     for k, s in result["scores"].items():
