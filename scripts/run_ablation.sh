@@ -10,6 +10,7 @@
 # and cord (the same on CORD, see scripts/make_cord.py).
 # and why (which box errors cost what, for five kinds of training boxes).
 # agree and words save word probabilities for scripts/agreement.py.
+# (scripts/filters.py compares perturbations of the boxes with dropout on the runs of few)
 # few trains on 10, 25 and 50% of the labels.
 # semi compares the ways to learn from the other pages at one level FRAC; SETS holds the output of
 # scripts/make_sets.py, one folder per rule.

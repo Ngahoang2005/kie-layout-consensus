@@ -448,3 +448,14 @@ def test_probe_view_moves_edges():
 def test_seen_sets():
     from scripts.make_sets import seen_sets
     assert seen_sets([[1, 2], [1, 0]], ["O", "B-Q", "I-Q"]).tolist() == [[False, True, False], [True, False, True]]
+
+
+def test_logistic_mix_uses_other_pages():
+    from scripts.filters import mix
+    rng = np.random.default_rng(0)
+    y = rng.random(400) < 0.5
+    x = np.c_[y + rng.normal(0, 0.5, 400), rng.normal(size=400)]
+    score = mix(x, y, np.arange(400) // 10)
+    assert score[y].mean() > score[~y].mean() + 1
+    noise = mix(rng.normal(size=(400, 2)), y, np.arange(400) // 10)
+    assert abs(noise[y].mean() - noise[~y].mean()) < 0.2

@@ -106,7 +106,7 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     the first token of each word and the @chain labels, under "page|view|draw|p" and "...|y".
 
     ocr_probe (see kie/views.py) needs @chain entities found on "ocr", so ocr must come first in
-    `settings`. ocr_drop is ocr with dropout left on.
+    `settings`. ocr_drop is ocr with dropout left on, ocr_drop20 and ocr_drop30 with that rate in percent.
 
     A dict given as `spans` collects the predicted entities of every page and setting.
     """
@@ -121,12 +121,16 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
             rng = random.Random(999)
             stats = []
             for it in train:
-                first, same = words_of(it, boxes_for(it, "ocr" if setting in ("ocr_probe", "ocr_drop") else setting, rng))
+                first, same = words_of(it, boxes_for(it, "ocr" if setting.startswith(("ocr_probe", "ocr_drop")) else setting, rng))
                 stats.append(([it["labels"][i] for i in first], same))
             tables = [t.double() for t in transitions(stats, len(labels))]
+        rates = {m: m.p for m in model.modules() if isinstance(m, torch.nn.Dropout)}
+        if setting.startswith("ocr_drop") and setting != "ocr_drop":
+            for m in rates:
+                m.p = int(setting[len("ocr_drop"):]) / 100
         for draw in range(noise_draws if set(views) & set(RANDOM_VIEWS) else 1):
             rng = random.Random(1000 + draw)
-            model.train(setting == "ocr_drop")
+            model.train(setting.startswith("ocr_drop"))
             for it in items:
                 it["doc"]["probe"] = draw
                 batch = to_device(collate([it], views, pad_id, rng), device)
@@ -155,6 +159,8 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                         out.setdefault(f"{setting}@{name}", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
                         if spans is not None:
                             spans.setdefault(f"{setting}@{name}", []).append(sorted(found))
+        for m, rate in rates.items():
+            m.p = rate
         out[setting] = counts
     model.eval()
     return out
