@@ -79,6 +79,10 @@ if [ "${RUNS:-main}" = semi ]; then
     for m in fixmatch freematch crmsp simmatch; do
       run_fold "$m" "$s" "$k" --label_frac "${FRAC:-0.25}" --semi "$m" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"
     done
+    # the averaged model without other pages: what the averaging brings on its own
+    run_fold labelled_ema "$s" "$k" --label_frac "${FRAC:-0.25}" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle --ema 0.99 "$@"
+    # the labelled pages with the boxes that the other methods see on the pages without labels
+    run_fold labelled_cut "$s" "$k" --label_frac "${FRAC:-0.25}" --train_views segment,word,ocr_cut --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"
     for d in "${SETS:-none}"/*/; do
       [ -f "$d/fold$k.npz" ] || continue
       run_fold "pseudo_$(basename "$d")" "$s" "$k" --label_frac "${FRAC:-0.25}" --semi pseudo --pseudo "${d}fold{fold}.npz" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"

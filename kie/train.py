@@ -4,6 +4,7 @@ There is no checkpoint selection: the weights after the last step are tested.
 Tune with --holdout N, which tests on N pages taken from the training set.
 """
 import argparse
+import copy
 import json
 import random
 import time
@@ -49,6 +50,8 @@ def parse_args(argv=None):
     p.add_argument("--pseudo", help="folder tree of label sets for --semi pseudo; {fold} is replaced")
     p.add_argument("--semi_views", default="ocr,ocr_cut", help="weak and strong view of the pages without labels")
     p.add_argument("--lam_u", type=float, default=1.0, help="weight of the loss on pages without labels")
+    p.add_argument("--start_u", type=int, default=0, help="first step that uses the pages without labels")
+    p.add_argument("--ema", type=float, default=0.0, help="decay of an averaged model: the teacher of --semi and the model that is tested")
     p.add_argument("--unlabelled_eval", default="", help="comma list of views to predict on the other training pages (with --save_probs)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
@@ -225,6 +228,7 @@ def main(argv=None):
         compat = compatibility([t["links"] for t in train], len(labels) // 2 + 1).to(device)
         head = LinkHead(model.config.hidden_size, len(labels) // 2 + 1).to(device)
         opt.add_param_group({"params": list(head.parameters()), "weight_decay": 0.01, "lr": 10 * a.lr})
+    average = copy.deepcopy(model).eval().requires_grad_(False) if a.ema else None
     pool, semi = [], None
     if a.semi:
         pool = prep(rest_pages)
@@ -243,7 +247,7 @@ def main(argv=None):
     scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype(device) == torch.float16)
 
     rng, queue, start = random.Random(a.seed), [], time.time()
-    pool_queue, kept, semi_views = [], 0.0, a.semi_views.split(",")
+    pool_queue, extra, kept, semi_views = [], 0.0, 0.0, a.semi_views.split(",")
 
     def unlabelled_loss():
         nonlocal pool_queue
@@ -267,7 +271,7 @@ def main(argv=None):
             allowed = torch.tensor([it["allowed"] + [full] * (n - len(it["allowed"])) for it in items], device=device)
             return allowed_loss(out[0], allowed, valid), (~allowed.all(-1) & valid).sum().item() / valid.sum().item()
         with torch.no_grad(), autocast(device):
-            before, before_states = view_logits(model, weak, states=True)
+            before, before_states = view_logits(average or model, weak, states=True)
         return semi(before[0], out[0], valid, before_states[0], states[0])
     model.train()
     for step in range(1, a.steps + 1):
@@ -287,16 +291,22 @@ def main(argv=None):
                                            for i, it in enumerate(items)) / len(items)
             if a.semi in MEMORY:
                 semi.remember(logits[0].detach(), states[0].detach(), batch["labels"])
-            if pool:
+            if pool and step > a.start_u:
                 extra, kept = unlabelled_loss()
                 loss = loss + a.lam_u * extra
             scaler.scale(loss / a.accum).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         scaler.step(opt), scaler.update(), sched.step(), opt.zero_grad(set_to_none=True)
+        if average:
+            with torch.no_grad():
+                d = min(a.ema, step / (step + 10))  # follow closely at the start
+                torch._foreach_lerp_(list(average.parameters()), list(model.parameters()), 1 - d)
         if step % 50 == 0 or step == 1 or step == a.steps:
             print(f"step {step} ce {ce:.4f} js {js:.4f} {f"unlabelled {extra:.4f} kept {kept:.2f} " if pool else ""}{time.time() - start:.0f}s", flush=True)
 
+    if average:
+        model = average
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None
     spans = {} if a.save_spans else None
