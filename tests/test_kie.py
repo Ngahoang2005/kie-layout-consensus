@@ -431,3 +431,20 @@ def test_word_sets_from_votes():
     assert only_boundary[0].tolist() == [False, True, False, True, False] and only_boundary[1].tolist() == [False, False, True, False, True]
     only_type = word_sets(y, names, [unsure], [p], 0.9, 0.9)
     assert only_type[0].tolist() == [False, True, True, False, False] and only_type[2].all()
+
+
+def test_probe_view_moves_edges():
+    box = lambda i: [10 * i, 0, 10 * i + 9, 10]
+    doc = {"uid": "x", "document": [{"box": [0, 0, 59, 10], "words": [{"id": i, "box": box(i), "text": "a"} for i in range(6)]}],
+           "ocr_boxes": {"ocr": [[0, 0, 39, 10]] * 4 + [[40, 0, 59, 10]] * 2}, "found": [(0, 4), (4, 6)]}
+    edges = lambda v: [i for i in range(1, 6) if v[i] != v[i - 1]]
+    from kie.views import ocr_view, probe_view
+    assert edges(ocr_view(doc)) == [4]
+    assert edges(probe_view(dict(doc, probe=1))) == []  # the edge between the two entities is gone
+    assert edges(probe_view(dict(doc, probe=0))) == [4]
+    assert edges(probe_view(dict(doc, probe=2))) == [2, 4, 5]
+
+
+def test_seen_sets():
+    from scripts.make_sets import seen_sets
+    assert seen_sets([[1, 2], [1, 0]], ["O", "B-Q", "I-Q"]).tolist() == [[False, True, False], [True, False, True]]

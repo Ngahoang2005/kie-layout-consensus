@@ -16,7 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kie.metric import decode  # noqa: E402
 from kie.semi import allowed_labels  # noqa: E402
-from scripts.pseudo_labels import CUTS, VIEWS, boundary, types  # noqa: E402
+from scripts.pseudo_labels import CUTS, DROPS, PROBES, VIEWS, boundary, types  # noqa: E402
 
 
 def votes(name, prob, models, seeds):
@@ -24,6 +24,8 @@ def votes(name, prob, models, seeds):
     return {"confidence": lambda: [prob("v3", 0, VIEWS[0])],
             "engines": lambda: [prob("v3", 0, v) for v in VIEWS],
             "recuts": lambda: [prob("v3", 0, v) for v in CUTS],
+            "probes": lambda: [prob("v3", 0, v) for v in PROBES],
+            "dropout": lambda: [prob("v3", 0, v) for v in DROPS],
             "seeds": lambda: [prob("v3", s, VIEWS[0]) for s in seeds],
             "models": lambda: [prob(m, 0, VIEWS[0]) for m in models],
             "both": lambda: [prob(m, 0, v) for m in models for v in VIEWS]}[name]()
@@ -35,6 +37,14 @@ def check_scores(y, names, for_boundary, for_type):
     spans = [(np.mean([boundary(p, a, b) for p in for_boundary]), np.mean([types(p, a, b)[kinds.index(k)] for p in for_type]))
              for k, a, b in decode([names[i] for i in y])]
     return spans, np.mean([p[:, 0] for p in for_boundary], 0)[np.asarray(y) == 0]
+
+
+def seen_sets(paths, names):
+    """Every label a word gets in one of the passes. No threshold: a word that never changes has one label."""
+    out = np.zeros((len(paths[0]), len(names)), dtype=bool)
+    for y in paths:
+        out[np.arange(len(y)), y] = True
+    return out
 
 
 def word_sets(y, names, for_boundary, for_type, min_boundary, min_type, min_outside=None, min_whole=None):
@@ -67,6 +77,7 @@ def main():
     ap.add_argument("--type", default="models")
     ap.add_argument("--keep", type=float, default=0.7, help="share of boundaries, of types and of outside words that is kept")
     ap.add_argument("--whole", action="store_true", help="keep or drop whole entities instead of boundary and type apart")
+    ap.add_argument("--seen", action="store_true", help="allow the labels seen in the passes of --boundary (recuts, probes, dropout)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     folds = defaultdict(lambda: defaultdict(dict))
@@ -82,20 +93,22 @@ def main():
         for uid in [k[: -len("|gold")] for k in t if k.endswith("|gold")]:
             prob = lambda m, s, v: np.exp(z[m][s][f"{uid}|{v[0]}|{v[1]}|p"])
             get = lambda name: votes(name, prob, sorted(z), sorted(z["v3"]))
-            pages.append((fold, uid, t[f"{uid}|gold"], (t[f"{uid}|ocr|0|y"], names, get(a.boundary), get(a.type))))
+            passes = {"recuts": CUTS, "probes": PROBES, "dropout": DROPS}.get(a.boundary, VIEWS[:1])
+            seen = seen_sets([t[f"{uid}|{v[0]}|{v[1]}|y"] for v in passes], names) if a.seen else None
+            pages.append((fold, uid, t[f"{uid}|gold"], seen, (t[f"{uid}|ocr|0|y"], names, get(a.boundary), get(a.type))))
     # the cut is a rank, so that every rule keeps the same amount: averaged votes are less confident
     found = [check_scores(*args) for *_, args in pages]
     spans, cut = np.array([x for f in found for x in f[0]]), lambda v: np.quantile(v, 1 - a.keep)
     cuts = (cut(spans[:, 0]), cut(spans[:, 1]), cut(np.concatenate([f[1] for f in found])), cut(spans.prod(1)) if a.whole else None)
     sets, limited, one, right, words = defaultdict(dict), 0, 0, 0, 0
-    for fold, uid, gold, args in pages:
-        s = sets[fold][uid] = word_sets(*args, *cuts)
+    for fold, uid, gold, seen, args in pages:
+        s = sets[fold][uid] = seen if a.seen else word_sets(*args, *cuts)
         some = ~s.all(1)
         words, limited, one = words + len(s), limited + some.sum(), one + (s.sum(1) == 1).sum()
         right += s[np.arange(len(s)), gold][some].sum()
     for fold, by_page in sets.items():
         np.savez_compressed(Path(a.out) / f"fold{fold}.npz", **by_page)
-    print(f"{a.boundary}/{a.type}{' whole' if a.whole else ''}: {100 * limited / words:.1f}% of words limited, {100 * one / words:.1f}% to one label, "
+    print(f"{a.boundary}/{a.type}{' whole' if a.whole else ' seen' if a.seen else ''}: {100 * limited / words:.1f}% of words limited, {100 * one / words:.1f}% to one label, "
           f"gold inside the set for {100 * right / max(limited, 1):.1f}%")
 
 

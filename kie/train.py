@@ -105,6 +105,9 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     A dict given as `probs` collects, for every page, single view and draw, the log-probabilities of
     the first token of each word and the @chain labels, under "page|view|draw|p" and "...|y".
 
+    ocr_probe (see kie/views.py) needs @chain entities found on "ocr", so ocr must come first in
+    `settings`. ocr_drop is ocr with dropout left on.
+
     A dict given as `spans` collects the predicted entities of every page and setting.
     """
     model.eval()
@@ -118,12 +121,14 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
             rng = random.Random(999)
             stats = []
             for it in train:
-                first, same = words_of(it, boxes_for(it, setting, rng))
+                first, same = words_of(it, boxes_for(it, "ocr" if setting in ("ocr_probe", "ocr_drop") else setting, rng))
                 stats.append(([it["labels"][i] for i in first], same))
             tables = [t.double() for t in transitions(stats, len(labels))]
         for draw in range(noise_draws if set(views) & set(RANDOM_VIEWS) else 1):
             rng = random.Random(1000 + draw)
+            model.train(setting == "ocr_drop")
             for it in items:
+                it["doc"]["probe"] = draw
                 batch = to_device(collate([it], views, pad_id, rng), device)
                 with autocast(device):
                     logits = view_logits(model, batch)
@@ -143,12 +148,15 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                         key = f"{it['doc']['uid']}|{setting}|{draw}"
                         probs[key + "|p"], probs[key + "|y"] = logp.numpy().astype("float32"), np.array(paths["chain"], "int8")
                         probs[f"{it['doc']['uid']}|gold"] = np.array([it["labels"][i] for i in first], "int8")
+                    if setting == "ocr":
+                        it["doc"]["found"] = [(a, b) for _, a, b in decode([labels[k] for k in paths["chain"]])]
                     for name, y in paths.items():
                         found = decode([labels[k] for k in to_tokens(y, first, n)[1:]], offset=1)
                         out.setdefault(f"{setting}@{name}", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
                         if spans is not None:
                             spans.setdefault(f"{setting}@{name}", []).append(sorted(found))
         out[setting] = counts
+    model.eval()
     return out
 
 

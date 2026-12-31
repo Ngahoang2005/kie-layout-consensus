@@ -38,8 +38,9 @@ from functools import partial
 from .channel import union
 
 TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
-              "ocr_cut", "paddle_cut", "doctr_cut", "ocr_word", "paddle_word", "doctr_word")
-RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut")
+              "ocr_cut", "paddle_cut", "doctr_cut", "ocr_word", "paddle_word", "doctr_word",
+              "ocr_probe", "ocr_drop")
+RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "ocr_probe", "ocr_drop")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
@@ -133,14 +134,36 @@ def group_view(doc, rng=None, engine="ocr"):
 
 def cut_view(doc, rng=None, engine="ocr", rate=0.3):
     """Each gap inside a box is cut, and each one between close neighbours on a line joined, with this rate."""
-    rng, words, boxes, out, start = rng or random, word_view(doc), ocr_view(doc, engine=engine), [], 0
+    rng = rng or random
+    return recut_boxes(doc, engine, lambda i: rng.random() < rate)
+
+
+def probe_view(doc, rng=None, engine="ocr"):
+    """Boxes that contradict the entities in doc["found"], word spans (a, b) predicted on the engine's boxes.
+
+    Three views by doc["probe"]: 0 and 1 remove the box edge at every other entity border, where the
+    neighbour is close enough to be joined; 2 puts an edge into the middle of every longer entity.
+    The rest of the page keeps its boxes.
+    """
+    boxes, borders = ocr_view(doc, engine=engine), sorted({i for span in doc["found"] for i in span})
+    if doc["probe"] < 2:
+        flip = {i for i in borders[doc["probe"]::2] if 0 < i < len(boxes) and boxes[i - 1] != boxes[i]}
+    else:
+        middle = {(a + b) // 2 for a, b in doc["found"] if b - a > 1}
+        flip = {i for i in middle if boxes[i - 1] == boxes[i]}
+    return recut_boxes(doc, engine, lambda i: i in flip)
+
+
+def recut_boxes(doc, engine, flip):
+    """Engine boxes where the gap before word i changes (cut or joined) if flip(i)."""
+    words, boxes, out, start = word_view(doc), ocr_view(doc, engine=engine), [], 0
     for i in range(1, len(words) + 1):
         if i < len(words):
             a, b = words[i - 1], words[i]
             height = max(1, min(a[3] - a[1], b[3] - b[1]))
             near = min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * height and -height <= b[0] - a[2] <= 3 * height
             cut = boxes[i - 1] != boxes[i]
-            if (near or not cut) and rng.random() < rate:
+            if (near or not cut) and flip(i):
                 cut = not cut
         if i == len(words) or cut:
             same = all(boxes[k] == boxes[start] for k in range(start, i))
@@ -257,7 +280,7 @@ _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noi
              "easyocr": partial(ocr_view, engine="easyocr"), "doctr": partial(ocr_view, engine="doctr"),
              "ocr_word": partial(ocr_view, engine="ocr_word"), "paddle_word": partial(ocr_view, engine="paddle_word"),
              "doctr_word": partial(ocr_view, engine="doctr_word"),
-             "ocr_cut": cut_view, "paddle_cut": partial(cut_view, engine="paddle"), "doctr_cut": partial(cut_view, engine="doctr"),
+             "ocr_probe": probe_view, "ocr_drop": ocr_view, "ocr_cut": cut_view, "paddle_cut": partial(cut_view, engine="paddle"), "doctr_cut": partial(cut_view, engine="doctr"),
               "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
 
