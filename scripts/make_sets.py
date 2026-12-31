@@ -104,6 +104,7 @@ def main():
     for fold, uid, gold, seen, args in pages:
         s = sets[fold][uid] = seen if a.seen else word_sets(*args, *cuts)
         some = ~s.all(1)
+        sets[fold][uid + "|y"] = np.asarray(args[0], "int8")  # the teacher's labels, for the bands of kie/swap.py
         words, limited, one = words + len(s), limited + some.sum(), one + (s.sum(1) == 1).sum()
         right += s[np.arange(len(s)), gold][some].sum()
     for fold, by_page in sets.items():

@@ -459,3 +459,35 @@ def test_logistic_mix_uses_other_pages():
     assert score[y].mean() > score[~y].mean() + 1
     noise = mix(rng.normal(size=(400, 2)), y, np.arange(400) // 10)
     assert abs(noise[y].mean() - noise[~y].mean()) < 0.2
+
+
+def swap_doc(uid, n, y0=10):
+    words = [{"id": i, "text": f"{uid}{i}", "box": [10, y0 + 20 * i, 60, y0 + 20 * i + 10]} for i in range(n)]
+    return {"uid": uid, "img": {"fname": f"{uid}.png", "width": 100, "height": 20 * n + 20}, "ocr_boxes": {"ocr": [w["box"] for w in words]},
+            "document": [{"box": w["box"], "words": [w]} for w in words],
+            "label_entities": [{"label": "key", "word_idx": [1, 2]}]}
+
+
+def test_swap_replaces_doubtful_bands_only(tmp_path):
+    from PIL import Image
+    from kie.swap import Page, gold_labels, gold_page, swap
+    labels = ["O", "B-key", "I-key"]
+    a, b = swap_doc("a", 6), swap_doc("b", 8)
+    for d, c in ((a, "red"), (b, "blue")):
+        Image.new("RGB", (100, d["img"]["height"]), c).save(tmp_path / d["img"]["fname"])
+    donor = gold_page(tmp_path, b, labels)
+    assert len(donor.doubt) == 7 and donor.band[1] == donor.band[2]  # an entity is never cut
+    allowed = np.eye(3, dtype=bool)[gold_labels(a, labels)]
+    allowed[4] = True
+    page = Page(tmp_path, a, allowed, gold_labels(a, labels), labels)
+    doc, sets, image = swap(page, [donor], 0.2, "doubt", random.Random(0))
+    text = [w["text"] for s in doc["document"] for w in s["words"]]
+    assert "a4" not in text and [t for t in text if t[0] == "a"] == ["a0", "a1", "a2", "a3", "a5"]
+    assert len([t for t in text if t[0] == "b"]) in (1, 2) and (sets.sum(1) == 1).all() and len(sets) == len(text)
+    boxes = np.array([s["box"] for s in doc["document"]])
+    assert (np.diff(boxes[:, 1]) > 0).all() and boxes.max() <= doc["img"]["height"]
+    i = next(k for k, t in enumerate(text) if t[0] == "b")
+    r, _, blue = image.getpixel((5, int(boxes[i, [1, 3]].mean() / doc["img"]["width"] * image.width)))
+    assert blue > 200 > r
+    same, _, _ = swap(page, [donor], 0.0, "doubt", random.Random(0))
+    assert np.allclose([s["box"] for s in same["document"]], page.boxes) and same["img"]["height"] == a["img"]["height"]

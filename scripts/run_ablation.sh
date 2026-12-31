@@ -88,6 +88,15 @@ if [ "${RUNS:-main}" = semi ]; then
       [ -f "$d/fold$k.npz" ] || continue
       run_fold "pseudo_$(basename "$d")" "$s" "$k" --label_frac "${FRAC:-0.25}" --semi pseudo --pseudo "${d}fold{fold}.npz" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"
     done
+    # swaps (kie/swap.py): the rule under test, as many bands at random, and labelled pages only
+    if [ -f "${SETS:-none}/recuts/fold$k.npz" ]; then
+      P="--label_frac ${FRAC:-0.25} --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle"
+      for r in ${SWAPS:-0.4}; do
+        run_fold "swap_doubt_$r"    "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" "$@"
+        run_fold "swap_random_$r"   "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" --swap_by random "$@"
+        run_fold "swap_labelled_$r" "$s" "$k" $P --semi labelled --swap "$r" --swap_by random "$@"
+      done
+    fi
   done; done
   exit
 fi

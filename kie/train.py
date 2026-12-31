@@ -15,12 +15,13 @@ import torch
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from .channel import Channel
-from .data import boxes_for, collate, encode, fold_split, holdout_split, label_list, label_split, load_docs, load_image
+from .data import boxes_for, collate, encode, fold_split, holdout_split, image_tensor, label_list, label_split, load_docs, load_image
 from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
 from .semi import MEMORY, METHODS, SelfTraining, allowed_loss, mask_words, word_sets_to_tokens
+from .swap import Page, gold_page, swapped_item
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
 
 # "a+b" means the views are combined by consensus_predict.
@@ -52,6 +53,9 @@ def parse_args(argv=None):
     p.add_argument("--lam_u", type=float, default=1.0, help="weight of the loss on pages without labels")
     p.add_argument("--start_u", type=int, default=0, help="first step that uses the pages without labels")
     p.add_argument("--ema", type=float, default=0.0, help="decay of an averaged model: the teacher of --semi and the model that is tested")
+    p.add_argument("--swap", type=float, default=0.0, help="share of the bands of a page that labelled bands replace (kie/swap.py)")
+    p.add_argument("--swap_by", default="doubt", choices=("doubt", "random"), help="which bands go")
+    p.add_argument("--swap_prob", type=float, default=1.0, help="share of the pages in a batch that get swaps")
     p.add_argument("--unlabelled_eval", default="", help="comma list of views to predict on the other training pages (with --save_probs)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
@@ -72,6 +76,8 @@ def parse_args(argv=None):
         p.error("--semi needs --label_frac below 1")
     if (a.semi == "pseudo") != bool(a.pseudo):
         p.error("--semi pseudo and --pseudo go together")
+    if a.swap and a.semi not in ("pseudo", "labelled"):
+        p.error("--swap needs --semi pseudo or labelled")
     if a.lam and (a.sample_one or len(a.train_views) < 2):
         p.error("--lam needs at least two views in the same step")
     return a
@@ -243,13 +249,21 @@ def main(argv=None):
         head = LinkHead(model.config.hidden_size, len(labels) // 2 + 1).to(device)
         opt.add_param_group({"params": list(head.parameters()), "weight_decay": 0.01, "lr": 10 * a.lr})
     average = copy.deepcopy(model).eval().requires_grad_(False) if a.ema else None
-    pool, semi = [], None
+    pool, semi, donors = [], None, []
     if a.semi:
-        pool = prep(rest_pages)
-        if a.semi == "pseudo":  # the gold labels of these pages are dropped here
+        pool = prep(rest_pages if a.semi != "labelled" else [it["doc"] for it in train])
+        if a.swap or a.semi == "labelled":
+            donors = [gold_page(a.data, it["doc"], labels) for it in train]
+        if a.semi == "labelled":
+            pool = [dict(it, page=d, allowed=word_sets_to_tokens(d.allowed.tolist(), it["word_of"])) for it, d in zip(pool, donors)]
+        elif a.semi == "pseudo":  # the gold labels of these pages are dropped here
             sets = np.load(a.pseudo.format(fold=a.fold))
             pool = [dict(it, allowed=word_sets_to_tokens(sets[it["doc"]["uid"]].tolist(), it["word_of"])) for it in pool
                     if it["doc"]["uid"] in sets]
+            if a.swap:
+                for it in pool:
+                    uid = it["doc"]["uid"]
+                    it["page"] = Page(a.data, it["doc"], sets[uid], sets[uid + "|y"], labels)
         else:
             semi = SelfTraining(a.semi, len(labels), model.config.hidden_size).to(device)
             if a.semi in MEMORY:
@@ -270,6 +284,9 @@ def main(argv=None):
         while len(pool_queue) < a.batch:
             pool_queue += rng.sample(range(len(pool)), len(pool))
         items = [dict(pool[pool_queue.pop(0)]) for _ in range(a.batch)]
+        if a.swap:
+            items = [rng.random() < a.swap_prob and swapped_item(it["page"], donors, a.swap, a.swap_by, rng, tok, labels, a.max_len, image_tensor)
+                     or it for it in items]
         for it in items:
             it["labels"] = [-100] * len(it["ids"])
         weak = to_device(collate(items, semi_views[:1], tok.pad_token_id, rng), device)
@@ -279,7 +296,7 @@ def main(argv=None):
         valid[:, 0] = False
         with autocast(device):
             out, states = view_logits(model, strong, states=True)
-        if a.semi == "pseudo":
+        if a.semi in ("pseudo", "labelled"):
             n = valid.shape[1]
             full = [True] * len(labels)
             allowed = torch.tensor([it["allowed"] + [full] * (n - len(it["allowed"])) for it in items], device=device)

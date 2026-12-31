@@ -90,7 +90,11 @@ def boxes_for(item, view, rng=None):
 
 
 def load_image(root, doc, size=224):
-    img = Image.open(Path(root) / doc["img"]["fname"]).convert("RGB").resize((size, size), Image.BICUBIC)
+    return image_tensor(Image.open(Path(root) / doc["img"]["fname"]).convert("RGB"), size)
+
+
+def image_tensor(img, size=224):
+    img = img.resize((size, size), Image.BICUBIC)
     return torch.from_numpy(np.asarray(img, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)
 
 

@@ -15,11 +15,13 @@ simmatch    labels and similarities to labelled tokens correct each other (Zheng
             the same queues and projection as crmsp, temperature 0.1 and smoothing 0.9
 pseudo      labels fixed beforehand by scripts/pseudo_labels.py. A token can have a trusted
             boundary, a trusted type, or both: the set then holds every label that agrees.
+            With --swap the doubtful bands of a page are replaced by labelled ones (kie/swap.py).
+labelled    control: the same loss and swaps, but on the labelled pages themselves
 """
 import torch
 import torch.nn.functional as F
 
-METHODS = ("fixmatch", "freematch", "crmsp", "simmatch", "pseudo")
+METHODS = ("fixmatch", "freematch", "crmsp", "simmatch", "pseudo", "labelled")
 
 MEMORY = ("crmsp", "simmatch")  # methods that keep features of labelled tokens
 
