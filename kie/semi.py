@@ -11,13 +11,17 @@ crmsp       confidence reweighted towards rare classes, and a contrastive term a
             prototypes with the K likeliest classes merged (Zhang et al., 2024). No code is public;
             what the paper leaves open is set here: M(x) = 1 - x, smoothing 0.99, queues of 256
             features, a linear projection to 128, targets without gradient.
+simmatch    labels and similarities to labelled tokens correct each other (Zheng et al., 2022), with
+            the same queues and projection as crmsp, temperature 0.1 and smoothing 0.9
 pseudo      labels fixed beforehand by scripts/pseudo_labels.py. A token can have a trusted
             boundary, a trusted type, or both: the set then holds every label that agrees.
 """
 import torch
 import torch.nn.functional as F
 
-METHODS = ("fixmatch", "freematch", "crmsp", "pseudo")
+METHODS = ("fixmatch", "freematch", "crmsp", "simmatch", "pseudo")
+
+MEMORY = ("crmsp", "simmatch")  # methods that keep features of labelled tokens
 
 
 def allowed_loss(logits, allowed, valid):
@@ -67,7 +71,7 @@ class SelfTraining(torch.nn.Module):
         self.register_buffer("p_model", torch.full((n_labels,), 1 / n_labels))
         self.register_buffer("hist", torch.full((n_labels,), 1 / n_labels))
         self.register_buffer("level", torch.tensor(1 / n_labels))
-        if method == "crmsp":
+        if method in MEMORY:
             self.project = torch.nn.Linear(dim, 128)
             self.register_buffer("queue", torch.zeros(n_labels, queue, 128))
             self.register_buffer("filled", torch.zeros(n_labels, dtype=torch.long))
@@ -93,6 +97,8 @@ class SelfTraining(torch.nn.Module):
         if self.method == "crmsp":
             p = p * (1 - self.p_model)
             p = p / p.sum(-1, keepdim=True)
+        if self.method == "simmatch" and (self.filled > 0).all():
+            return self._similar(p, strong, valid, weak_states, strong_states)
         conf, y = p.max(-1)
         limit = self.threshold
         if self.method == "freematch":
@@ -125,3 +131,22 @@ class SelfTraining(torch.nn.Module):
         with torch.no_grad():
             target = score(weak_states).argmax(-1)
         return F.cross_entropy(score(strong_states), target)
+
+    def _similar(self, p, strong, valid, weak_states, strong_states):
+        """SimMatch: soft labels smoothed by neighbours, neighbours reweighted by labels."""
+        size = self.filled.clamp(max=self.queue.shape[1])
+        used = torch.arange(self.queue.shape[1], device=p.device)[None] < size[:, None]  # (classes, places)
+        memory, owner = self.queue[used], used.nonzero()[:, 0]
+
+        def near(states):
+            return (F.normalize(self.project(states.float()), dim=-1) @ memory.T / 0.1).log_softmax(-1)
+        p = p[valid]
+        with torch.no_grad():
+            q = near(weak_states[valid]).exp()
+            by_class = torch.zeros_like(p).index_add_(1, owner, q)
+            target = q * p[:, owner]
+            target = target / target.sum(-1, keepdim=True).clamp(min=1e-9)
+            p = 0.9 * p + 0.1 * by_class
+            keep = p.max(-1).values >= self.threshold
+        loss = (-(p * strong[valid].float().log_softmax(-1)).sum(-1) * keep).sum() / len(p)
+        return loss - (target * near(strong_states[valid])).sum(-1).mean(), keep.float().mean().item()

@@ -1,4 +1,5 @@
 import math
+import numpy as np
 import random
 
 import pytest
@@ -402,16 +403,31 @@ def test_allowed_sets():
     assert abs(allowed_loss(logits, torch.tensor([[half, free]]), valid) - math.log(2.5) / 2) < 1e-6
 
 
-@pytest.mark.parametrize("method", ["fixmatch", "freematch", "crmsp"])
+@pytest.mark.parametrize("method", ["fixmatch", "freematch", "crmsp", "simmatch"])
 def test_online_methods_give_gradients(method):
     from kie.semi import SelfTraining
     torch.manual_seed(0)
     m = SelfTraining(method, 5, 8)
     weak, valid = torch.randn(2, 6, 5) * 9, torch.ones(2, 6, dtype=torch.bool)
     strong, states = torch.randn(2, 6, 5, requires_grad=True), torch.randn(2, 6, 8, requires_grad=True)
-    if method == "crmsp":
+    if method in ("crmsp", "simmatch"):
         m.remember(weak, states.detach(), torch.arange(12).view(2, 6) % 5)
     loss, kept = m(weak, strong, valid, states.detach(), states)
     loss.backward()
     assert torch.isfinite(loss) and 0 <= kept <= 1 and strong.grad.abs().sum() > 0
-    assert method != "crmsp" or states.grad.abs().sum() > 0
+    assert method not in ("crmsp", "simmatch") or states.grad.abs().sum() > 0
+
+
+def test_word_sets_from_votes():
+    from scripts.make_sets import word_sets
+    names = ["O", "B-Q", "I-Q", "B-A", "I-A"]
+    p = np.full((3, 5), 0.0025)
+    p[0, 1] = p[1, 2] = p[2, 0] = 0.99
+    y = [1, 2, 0]
+    both = word_sets(y, names, [p], [p], 0.9, 0.9)
+    assert both.tolist() == [[False, True, False, False, False], [False, False, True, False, False], [True, False, False, False, False]]
+    unsure = np.full((3, 5), 0.2)
+    only_boundary = word_sets(y, names, [p], [unsure], 0.9, 0.9)
+    assert only_boundary[0].tolist() == [False, True, False, True, False] and only_boundary[1].tolist() == [False, False, True, False, True]
+    only_type = word_sets(y, names, [unsure], [p], 0.9, 0.9)
+    assert only_type[0].tolist() == [False, True, True, False, False] and only_type[2].all()

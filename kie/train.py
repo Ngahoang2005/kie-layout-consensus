@@ -19,7 +19,7 @@ from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
-from .semi import METHODS, SelfTraining, allowed_loss, mask_words, word_sets_to_tokens
+from .semi import MEMORY, METHODS, SelfTraining, allowed_loss, mask_words, word_sets_to_tokens
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
 
 # "a+b" means the views are combined by consensus_predict.
@@ -234,7 +234,7 @@ def main(argv=None):
                     if it["doc"]["uid"] in sets]
         else:
             semi = SelfTraining(a.semi, len(labels), model.config.hidden_size).to(device)
-            if a.semi == "crmsp":
+            if a.semi in MEMORY:
                 opt.add_param_group({"params": list(semi.parameters()), "weight_decay": 0.01})
         for it in pool:
             it["labels"] = None
@@ -280,12 +280,12 @@ def main(argv=None):
             views = [[rng.choice(a.train_views)] for _ in items] if a.sample_one else a.train_views
             batch = to_device(collate(items, views, tok.pad_token_id, rng), device)
             with autocast(device):
-                logits, states = view_logits(model, batch, states=True) if head or a.semi == "crmsp" else (view_logits(model, batch), None)
+                logits, states = view_logits(model, batch, states=True) if head or a.semi in MEMORY else (view_logits(model, batch), None)
             loss, ce, js = consensus_loss(logits, batch["labels"], a.lam)
             if head:
                 loss = loss + a.link * sum(link_loss(*head(states[0, i].float(), batch["bbox"][0, i], it["links"]["spans"]), it["links"])
                                            for i, it in enumerate(items)) / len(items)
-            if a.semi == "crmsp":
+            if a.semi in MEMORY:
                 semi.remember(logits[0].detach(), states[0].detach(), batch["labels"])
             if pool:
                 extra, kept = unlabelled_loss()

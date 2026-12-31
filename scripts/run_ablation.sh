@@ -11,6 +11,8 @@
 # and why (which box errors cost what, for five kinds of training boxes).
 # agree and words save word probabilities for scripts/agreement.py.
 # few trains on 10, 25 and 50% of the labels.
+# semi compares the ways to learn from the other pages at one level FRAC; SETS holds the output of
+# scripts/make_sets.py, one folder per rule.
 # ONLY="name name" keeps only those runs.
 # Finished runs are skipped, so the script can be restarted.
 set -euo pipefail
@@ -70,6 +72,18 @@ if [ "${RUNS:-main}" = few ]; then  # few labelled pages; run once per backbone,
     run_fold "${NAME:-model}_$f" "$s" "$k" --label_frac "$f" --train_views segment,word --paths --save_probs --noise_draws 3 \
       --eval segment,word,ocr,paddle --unlabelled_eval word,ocr,paddle,doctr,ocr_cut "$@"
   done; done; done
+  exit
+fi
+if [ "${RUNS:-main}" = semi ]; then
+  for s in $SEEDS; do for k in 0 1 2 3 4; do
+    for m in fixmatch freematch crmsp simmatch; do
+      run_fold "$m" "$s" "$k" --label_frac "${FRAC:-0.25}" --semi "$m" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"
+    done
+    for d in "${SETS:-none}"/*/; do
+      [ -f "$d/fold$k.npz" ] || continue
+      run_fold "pseudo_$(basename "$d")" "$s" "$k" --label_frac "${FRAC:-0.25}" --semi pseudo --pseudo "${d}fold{fold}.npz" --train_views segment,word --paths --noise_draws 2 --eval segment,word,ocr,paddle "$@"
+    done
+  done; done
   exit
 fi
 if [ "${RUNS:-main}" = words ]; then  # the control for agree: engine boxes split into words, one pass
