@@ -15,6 +15,7 @@ paddle, easyocr, doctr   the same with other engines
 ocr_group, paddle_group   the engine's grouping of words, drawn with the annotated word boxes:
          what is left of its errors when no box is shifted. The words it misses stay single.
 
+ocr_word, paddle_word, doctr_word   the engine's boxes taken word by word, so that its grouping is gone
 ocr_cut, paddle_cut, doctr_cut   the engine's boxes, cut and joined again at random without
          any annotation: the cheap alternative to asking a second engine
 
@@ -37,7 +38,7 @@ from functools import partial
 from .channel import union
 
 TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
-              "ocr_cut", "paddle_cut", "doctr_cut")
+              "ocr_cut", "paddle_cut", "doctr_cut", "ocr_word", "paddle_word", "doctr_word")
 RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
@@ -254,6 +255,8 @@ _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noi
              "ocr_group": group_view, "paddle_group": partial(group_view, engine="paddle"),
              "ocr": ocr_view, "paddle": partial(ocr_view, engine="paddle"),
              "easyocr": partial(ocr_view, engine="easyocr"), "doctr": partial(ocr_view, engine="doctr"),
+             "ocr_word": partial(ocr_view, engine="ocr_word"), "paddle_word": partial(ocr_view, engine="paddle_word"),
+             "doctr_word": partial(ocr_view, engine="doctr_word"),
              "ocr_cut": cut_view, "paddle_cut": partial(cut_view, engine="paddle"), "doctr_cut": partial(cut_view, engine="doctr"),
               "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}

@@ -361,3 +361,9 @@ def test_agreement_scores():
     t = threshold(score, wrong, page, 0.10)
     assert 0.05 < page_risk(score, wrong, page, t) <= 0.10
     assert threshold(score, wrong, page, 0.001) == np.inf
+
+
+def test_line_is_split_in_proportion_to_word_length():
+    from scripts.make_ocr_boxes import share, split_line
+    assert split_line([0, 0, 60, 10], [2, 3]) == [[0, 0, 20, 10], [30, 0, 60, 10]]
+    assert share([0, 0, 10, 10], [5, 0, 7, 10]) == 1 and share([0, 0, 10, 10], [20, 0, 30, 10]) == 0

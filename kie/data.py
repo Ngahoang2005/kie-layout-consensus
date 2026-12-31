@@ -12,7 +12,8 @@ from .views import build_view
 
 OCR_DIR = Path(__file__).resolve().parents[1] / "ocr"  # a data folder may hold its own ocr/
 OCR_FILES = {"ocr": "tesseract_lines.json", "paddle": "paddle_lines.json", "easyocr": "easyocr_lines.json",
-             "doctr": "doctr_lines.json"}
+             "doctr": "doctr_lines.json",
+             "ocr_word": "tesseract_words.json", "paddle_word": "paddle_words.json", "doctr_word": "doctr_words.json"}
 
 
 def load_docs(root, split):

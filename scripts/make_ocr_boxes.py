@@ -4,7 +4,9 @@ Tesseract reads the page image. Each annotated word takes the box of the OCR tex
 line that covers it best, or keeps its own box when no OCR word covers it. Text
 and labels stay as annotated, so only the segment boxes come from the engine.
 
-Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json [tesseract | paddle | easyocr | doctr]
+Usage: python scripts/make_ocr_boxes.py DATA_DIR OUT.json [tesseract | paddle | easyocr | doctr] [words]
+With "words" every annotated word takes the engine's box of that word instead of its line. Engines
+that only give lines have them split between the words they cover, in proportion to their length.
 Needs tesseract 5, or `pip install rapidocr-onnxruntime` (PP-OCR text detector),
 `pip install easyocr` (CRAFT) or `pip install python-doctr` (DBNet, with docTR's own grouping of
 words into lines). Paddle and EasyOCR give line boxes, not word boxes.
@@ -85,22 +87,46 @@ def ocr_lines(path, width, height, detect):
     return [(i, [float(b[0]) * sx, float(b[1]) * sy, float(b[2]) * sx, float(b[3]) * sy]) for i, b in enumerate(detect(big))]
 
 
-def page_boxes(root, doc, detect=None):
+def share(b, o):
+    """Overlap as a fraction of the smaller box."""
+    area = lambda r: max(1, (r[2] - r[0]) * (r[3] - r[1]))
+    return max(0, min(b[2], o[2]) - max(b[0], o[0])) * max(0, min(b[3], o[3]) - max(b[1], o[1])) / min(area(b), area(o))
+
+
+def split_line(line, lengths):
+    """Cut a line box into one box per word, a space counting as one character."""
+    total, x, out = sum(lengths) + len(lengths) - 1, 0, []
+    for n in lengths:
+        at = lambda k: line[0] + (line[2] - line[0]) * k / total
+        out.append([at(x), line[1], at(x + n), line[3]])
+        x += n + 1
+    return out
+
+
+def page_boxes(root, doc, detect=None, per_word=False):
     read = ocr_words if detect is None else ocr_lines if detect.__class__.__name__ == "function" else doctr_words
     words = read(root / doc["img"]["fname"], doc["img"]["width"], doc["img"]["height"], *([detect] if detect else []))
     lines = defaultdict(list)
     for key, box in words:
         lines[key].append(box)
-    out, missed = [], 0
-    for b in word_view(doc):
+    own, out, missed, of_line = word_view(doc), [], 0, defaultdict(list)
+    for i, b in enumerate(own):
         area = max(1, (b[2] - b[0]) * (b[3] - b[1]))
         cover = [(max(0, min(b[2], o[2]) - max(b[0], o[0])) * max(0, min(b[3], o[3]) - max(b[1], o[1])) / area, k) for k, o in words]
         best = max(cover, default=(0, None))
         if best[0] < 0.3:
             missed += 1
-            out.append([round(v) for v in b])
-        else:
-            out.append([round(v) for v in union(lines[best[1]])])
+            out.append(b)
+            continue
+        of_line[best[1]].append(i)
+        out.append(union([o for o in lines[best[1]] if share(b, o) >= 0.5] or lines[best[1]]) if per_word else union(lines[best[1]]))
+    if per_word and read is ocr_lines:
+        text = [w["text"] for seg in doc["document"] for w in seg["words"]]
+        for key, group in of_line.items():
+            group.sort(key=lambda i: own[i][0])
+            for i, box in zip(group, split_line(lines[key][0], [max(1, len(text[i])) for i in group])):
+                out[i] = box
+    out = [[round(v) for v in b] for b in out]
     return doc["uid"], out, missed
 
 
@@ -108,12 +134,13 @@ def main():
     root = Path(sys.argv[1])
     docs = load_docs(root, "train") + load_docs(root, "val")
     engine = sys.argv[3] if len(sys.argv) > 3 else "tesseract"
+    per_word = "words" in sys.argv[4:]
     if engine == "tesseract":
         with ThreadPoolExecutor(4) as pool:
-            pages = list(pool.map(lambda d: page_boxes(root, d), docs))
+            pages = list(pool.map(lambda d: page_boxes(root, d, None, per_word), docs))
     else:
         detect = detector(engine)
-        pages = [page_boxes(root, d, detect) for d in docs]
+        pages = [page_boxes(root, d, detect, per_word) for d in docs]
     total = sum(len(b) for _, b, _ in pages)
     print(f"{len(pages)} pages, {total} words, {100 * sum(m for *_, m in pages) / total:.1f}% not covered by the engine")
     Path(sys.argv[2]).write_text(json.dumps({u: b for u, b, _ in pages}, separators=(",", ":")))
