@@ -19,6 +19,7 @@ from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
+from .semi import METHODS, SelfTraining, allowed_loss, mask_words, word_sets_to_tokens
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
 
 # "a+b" means the views are combined by consensus_predict.
@@ -44,6 +45,10 @@ def parse_args(argv=None):
     p.add_argument("--holdout", type=int, default=0)
     p.add_argument("--fold", type=int, choices=range(5), help="hold out fold K of 5 inside the training set")
     p.add_argument("--label_frac", type=float, default=1.0, help="train on this part of the training pages only")
+    p.add_argument("--semi", choices=METHODS, help="learn from the other training pages (kie/semi.py)")
+    p.add_argument("--pseudo", help="folder tree of label sets for --semi pseudo; {fold} is replaced")
+    p.add_argument("--semi_views", default="ocr,ocr_cut", help="weak and strong view of the pages without labels")
+    p.add_argument("--lam_u", type=float, default=1.0, help="weight of the loss on pages without labels")
     p.add_argument("--unlabelled_eval", default="", help="comma list of views to predict on the other training pages (with --save_probs)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
@@ -60,6 +65,10 @@ def parse_args(argv=None):
         p.error(f"unknown views: {sorted(unknown)}")
     if a.holdout and a.fold is not None:
         p.error("use --holdout or --fold, not both")
+    if a.semi and a.label_frac >= 1:
+        p.error("--semi needs --label_frac below 1")
+    if (a.semi == "pseudo") != bool(a.pseudo):
+        p.error("--semi pseudo and --pseudo go together")
     if a.lam and (a.sample_one or len(a.train_views) < 2):
         p.error("--lam needs at least two views in the same step")
     return a
@@ -216,11 +225,50 @@ def main(argv=None):
         compat = compatibility([t["links"] for t in train], len(labels) // 2 + 1).to(device)
         head = LinkHead(model.config.hidden_size, len(labels) // 2 + 1).to(device)
         opt.add_param_group({"params": list(head.parameters()), "weight_decay": 0.01, "lr": 10 * a.lr})
+    pool, semi = [], None
+    if a.semi:
+        pool = prep(rest_pages)
+        if a.semi == "pseudo":  # the gold labels of these pages are dropped here
+            sets = np.load(a.pseudo.format(fold=a.fold))
+            pool = [dict(it, allowed=word_sets_to_tokens(sets[it["doc"]["uid"]].tolist(), it["word_of"])) for it in pool
+                    if it["doc"]["uid"] in sets]
+        else:
+            semi = SelfTraining(a.semi, len(labels), model.config.hidden_size).to(device)
+            if a.semi == "crmsp":
+                opt.add_param_group({"params": list(semi.parameters()), "weight_decay": 0.01})
+        for it in pool:
+            it["labels"] = None
     sched = get_linear_schedule_with_warmup(opt, int(a.warmup * a.steps), a.steps)
 
     scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype(device) == torch.float16)
 
     rng, queue, start = random.Random(a.seed), [], time.time()
+    pool_queue, kept, semi_views = [], 0.0, a.semi_views.split(",")
+
+    def unlabelled_loss():
+        nonlocal pool_queue
+        if len(pool_queue) < a.batch:
+            pool_queue += rng.sample(range(len(pool)), len(pool))
+        while len(pool_queue) < a.batch:
+            pool_queue += rng.sample(range(len(pool)), len(pool))
+        items = [dict(pool[pool_queue.pop(0)]) for _ in range(a.batch)]
+        for it in items:
+            it["labels"] = [-100] * len(it["ids"])
+        weak = to_device(collate(items, semi_views[:1], tok.pad_token_id, rng), device)
+        masked = [dict(it, ids=mask_words(it["ids"], it["word_of"], tok.mask_token_id, rng)) for it in items]
+        strong = to_device(collate(masked, semi_views[1:], tok.pad_token_id, rng), device)
+        valid = strong["attention_mask"].bool()
+        valid[:, 0] = False
+        with autocast(device):
+            out, states = view_logits(model, strong, states=True)
+        if a.semi == "pseudo":
+            n = valid.shape[1]
+            full = [True] * len(labels)
+            allowed = torch.tensor([it["allowed"] + [full] * (n - len(it["allowed"])) for it in items], device=device)
+            return allowed_loss(out[0], allowed, valid), (~allowed.all(-1) & valid).sum().item() / valid.sum().item()
+        with torch.no_grad(), autocast(device):
+            before, before_states = view_logits(model, weak, states=True)
+        return semi(before[0], out[0], valid, before_states[0], states[0])
     model.train()
     for step in range(1, a.steps + 1):
         for _ in range(a.accum):
@@ -232,17 +280,22 @@ def main(argv=None):
             views = [[rng.choice(a.train_views)] for _ in items] if a.sample_one else a.train_views
             batch = to_device(collate(items, views, tok.pad_token_id, rng), device)
             with autocast(device):
-                logits, states = view_logits(model, batch, states=True) if head else (view_logits(model, batch), None)
+                logits, states = view_logits(model, batch, states=True) if head or a.semi == "crmsp" else (view_logits(model, batch), None)
             loss, ce, js = consensus_loss(logits, batch["labels"], a.lam)
             if head:
                 loss = loss + a.link * sum(link_loss(*head(states[0, i].float(), batch["bbox"][0, i], it["links"]["spans"]), it["links"])
                                            for i, it in enumerate(items)) / len(items)
+            if a.semi == "crmsp":
+                semi.remember(logits[0].detach(), states[0].detach(), batch["labels"])
+            if pool:
+                extra, kept = unlabelled_loss()
+                loss = loss + a.lam_u * extra
             scaler.scale(loss / a.accum).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         scaler.step(opt), scaler.update(), sched.step(), opt.zero_grad(set_to_none=True)
         if step % 50 == 0 or step == 1 or step == a.steps:
-            print(f"step {step} ce {ce:.4f} js {js:.4f} {time.time() - start:.0f}s", flush=True)
+            print(f"step {step} ce {ce:.4f} js {js:.4f} {f"unlabelled {extra:.4f} kept {kept:.2f} " if pool else ""}{time.time() - start:.0f}s", flush=True)
 
     train_seconds = round(time.time() - start)
     peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if device.type == "cuda" else None

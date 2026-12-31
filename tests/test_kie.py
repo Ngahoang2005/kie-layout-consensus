@@ -385,3 +385,33 @@ def test_pseudo_label_scores():
     p = np.array([[.1, .8, 0, .1, 0], [.1, 0, .9, 0, 0], [.7, .1, .1, .1, 0]])
     assert boundary(p, 0, 2) == pytest.approx(.9 * .9 * .9)
     assert types(p, 0, 2)[0] > 0.99
+
+
+def test_allowed_sets():
+    from kie.semi import allowed_labels, allowed_loss, word_sets_to_tokens
+    assert allowed_labels("B", None, 5) == [False, True, False, True, False]
+    assert allowed_labels(None, 1, 5) == [False, False, False, True, True]
+    assert allowed_labels("O", None, 5) == [True, False, False, False, False]
+    assert allowed_labels("I", 0, 5) == [False, False, True, False, False]
+    sets = word_sets_to_tokens([allowed_labels("B", 0, 5), allowed_labels("O", None, 5)], [-1, 0, 0, 1])
+    assert sets[0] == [True] * 5 and sets[1] == [False, True, False, False, False]
+    assert sets[2] == [False, False, True, False, False] and sets[3] == [True] + [False] * 4
+    logits, valid = torch.zeros(1, 2, 5), torch.tensor([[True, True]])
+    free, half = [True] * 5, [False, True, False, True, False]
+    assert allowed_loss(logits, torch.tensor([[free, free]]), valid) < 1e-6
+    assert abs(allowed_loss(logits, torch.tensor([[half, free]]), valid) - math.log(2.5) / 2) < 1e-6
+
+
+@pytest.mark.parametrize("method", ["fixmatch", "freematch", "crmsp"])
+def test_online_methods_give_gradients(method):
+    from kie.semi import SelfTraining
+    torch.manual_seed(0)
+    m = SelfTraining(method, 5, 8)
+    weak, valid = torch.randn(2, 6, 5) * 9, torch.ones(2, 6, dtype=torch.bool)
+    strong, states = torch.randn(2, 6, 5, requires_grad=True), torch.randn(2, 6, 8, requires_grad=True)
+    if method == "crmsp":
+        m.remember(weak, states.detach(), torch.arange(12).view(2, 6) % 5)
+    loss, kept = m(weak, strong, valid, states.detach(), states)
+    loss.backward()
+    assert torch.isfinite(loss) and 0 <= kept <= 1 and strong.grad.abs().sum() > 0
+    assert method != "crmsp" or states.grad.abs().sum() > 0
