@@ -94,6 +94,9 @@ if [ "${RUNS:-main}" = semi ]; then
       for r in ${SWAPS:-0.4}; do
         run_fold "swap_doubt_$r"    "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" "$@"
         run_fold "swap_random_$r"   "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" --swap_by random "$@"
+        # the same rate, but confidence says which bands go; and trusted bands put into labelled pages
+        [ -f "$SETS/confidence/fold$k.npz" ] && run_fold "swap_confidence_$r" "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" --swap_judge "$SETS/confidence/fold{fold}.npz" "$@"
+        run_fold "swap_reverse_$r"  "$s" "$k" $P --semi pseudo --pseudo "$SETS/recuts/fold{fold}.npz" --swap "$r" --swap_by random --swap_into labelled "$@"
         run_fold "swap_labelled_$r" "$s" "$k" $P --semi labelled --swap "$r" --swap_by random "$@"
       done
     fi

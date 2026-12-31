@@ -18,9 +18,10 @@ WIDTH = 448  # of the stored images, which are scaled to 224 x 224 in the end
 
 
 class Page:
-    """allowed: (words, labels) sets. y: one label index per word, for the entities."""
+    """allowed: (words, labels) sets. y: one label index per word, for the entities.
+    judge: other sets that say which words are in doubt (default: allowed)."""
 
-    def __init__(self, root, doc, allowed, y, labels):
+    def __init__(self, root, doc, allowed, y, labels, judge=None):
         self.uid, self.w, self.h = doc["uid"], doc["img"]["width"], doc["img"]["height"]
         self.text = [w["text"] for seg in doc["document"] for w in seg["words"]]
         self.boxes = np.array(word_view(doc), float)
@@ -30,7 +31,7 @@ class Page:
         self.edges, self.band = bands(self.boxes, spans, self.h)
         img = Image.open(f"{root}/{doc['img']['fname']}").convert("RGB")
         self.image = img.resize((WIDTH, round(WIDTH * self.h / self.w)), Image.BICUBIC)
-        open_words = self.allowed.sum(1) > 1
+        open_words = np.asarray(self.allowed if judge is None else judge, bool).sum(1) > 1
         self.doubt = np.array([open_words[self.band == k].mean() for k in range(len(self.edges) - 1)])
 
 
@@ -80,7 +81,7 @@ def choose(page, rate, by, rng):
 
 
 def swap(page, donors, rate, by, rng, max_words=450):
-    """A new page as (doc, allowed sets, image). donors are gold pages other than this one."""
+    """A new page as (doc, allowed sets, image). donors are other pages, usually gold ones."""
     out_bands = choose(page, rate, by, rng)
     order = list(dict.fromkeys(page.band.tolist()))  # bands by their first word
     pieces, top = {}, 0.0
@@ -91,6 +92,7 @@ def swap(page, donors, rate, by, rng, max_words=450):
             here = place(page)[k]
             donor = donors[rng.randrange(len(donors))]
             near = np.abs(place(donor) - here).sum(1).argsort(kind="stable")
+            near = near[donor.doubt[near] <= max(0.2, donor.doubt.min())]  # gold pages have no doubt
             pick = int(rng.choice(near[:3]))
             new = size - (page.band == k).sum() + (donor.band == pick).sum()
             if new <= max(max_words, len(page.text)):

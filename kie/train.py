@@ -55,6 +55,9 @@ def parse_args(argv=None):
     p.add_argument("--ema", type=float, default=0.0, help="decay of an averaged model: the teacher of --semi and the model that is tested")
     p.add_argument("--swap", type=float, default=0.0, help="share of the bands of a page that labelled bands replace (kie/swap.py)")
     p.add_argument("--swap_by", default="doubt", choices=("doubt", "random"), help="which bands go")
+    p.add_argument("--swap_judge", help="label sets that decide which bands are in doubt, if not those of --pseudo")
+    p.add_argument("--swap_into", default="pseudo", choices=("pseudo", "labelled"),
+                   help="labelled: the other way round, trusted bands of the pages without labels go into the labelled pages")
     p.add_argument("--swap_prob", type=float, default=1.0, help="share of the pages in a batch that get swaps")
     p.add_argument("--unlabelled_eval", default="", help="comma list of views to predict on the other training pages (with --save_probs)")
     p.add_argument("--seed", type=int, default=0)
@@ -261,9 +264,16 @@ def main(argv=None):
             pool = [dict(it, allowed=word_sets_to_tokens(sets[it["doc"]["uid"]].tolist(), it["word_of"])) for it in pool
                     if it["doc"]["uid"] in sets]
             if a.swap:
+                judge = np.load(a.swap_judge.format(fold=a.fold)) if a.swap_judge else sets
                 for it in pool:
                     uid = it["doc"]["uid"]
-                    it["page"] = Page(a.data, it["doc"], sets[uid], sets[uid + "|y"], labels)
+                    it["page"] = Page(a.data, it["doc"], sets[uid], sets[uid + "|y"], labels, judge[uid])
+                gone = [k for it in pool for k in it["page"].doubt]
+                print(f"bands with doubt {100 * np.mean(np.array(gone) > 0):.0f}%, more than half {100 * np.mean(np.array(gone) > 0.5):.0f}%, of {len(gone)}", flush=True)
+                if a.swap_into == "labelled":
+                    gold = donors
+                    donors = [it["page"] for it in pool]
+                    pool = [dict(it, page=d, allowed=word_sets_to_tokens(d.allowed.tolist(), it["word_of"])) for it, d in zip(prep([it["doc"] for it in train]), gold)]
         else:
             semi = SelfTraining(a.semi, len(labels), model.config.hidden_size).to(device)
             if a.semi in MEMORY:
