@@ -37,10 +37,11 @@ from functools import partial
 
 from .channel import union
 
+CUT_RATES = tuple(f"{base}_cut{rate}" for base in ("segment", "word", "ocr", "paddle") for rate in (10, 50))  # in percent
 TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
-              "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", "ocr_word", "paddle_word", "doctr_word",
+              "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", *CUT_RATES, "ocr_word", "paddle_word", "doctr_word",
               "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
-RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
+RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", *CUT_RATES, "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
@@ -285,6 +286,9 @@ _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noi
              "segment_cut": partial(cut_view, engine="segment"), "word_cut": partial(cut_view, engine="word"),
               "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
+
+
+_BUILDERS.update({name: partial(cut_view, engine=name.split("_")[0], rate=int(name[-2:]) / 100) for name in CUT_RATES})
 
 
 def build_view(doc, name, rng=None):

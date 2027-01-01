@@ -3,6 +3,7 @@
 Usage: python scripts/mean_report.py ROOT [ROOT ...]   ROOT holds RUN/seedS_foldK/result.json; seeds are pooled
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.summarize import bootstrap, merge_folds  # noqa: E402
 
 VIEWS = ("segment", "word", "ocr", "paddle")
-MODES = ("cut1", "cut5", "cut20", "drop5", "drop20")
+MODES = os.environ.get("MODES", "cut1,cut5,cut20,drop5,drop20").split(",")
 
 
 def main():
@@ -26,12 +27,14 @@ def main():
         for m in MODES:
             x = [f1(run, f"{v}:{m}@chain") for v in VIEWS]
             print(f"{n:14s} {m:7s}" + " ".join(f"{v:6.2f}" for v in x) + f"  {sum(x) / 4:6.2f}")
-    print("\nsame model, 20 groupings minus one pass | minus 20 dropout passes")
+    last = MODES[-1]
+    print(f"\nsame model, 20 groupings minus one pass | minus {last}")
     for n in runs:
         for v in VIEWS:
             s = f"{v}:cut20@chain"
-            print(f"{n:14s} {v:8s} {diff(n, n, s, f'{v}:cut1@chain')} | {diff(n, n, s, f'{v}:drop20@chain')}")
-    for a, b in (("soft", "marginal"), ("marginal", "recuts"), ("recuts", "confidence"), ("recuts", "labelled_only"), ("full", "recuts")):
+            print(f"{n:14s} {v:8s} {diff(n, n, s, f'{v}:cut1@chain')} | {diff(n, n, s, f'{v}:{last}@chain')}")
+    for a, b in (("soft", "marginal"), ("marginal", "recuts"), ("recuts", "confidence"), ("recuts", "labelled_only"), ("full", "recuts"),
+                 ("cuts_1", "plain_1"), ("cuts_1", "views_1"), ("cuts_0.25", "plain_0.25"), ("cuts_0.25", "views_0.25")):
         if a in runs and b in runs:
             for m in ("cut1", "cut20"):
                 print(f"{a} - {b}, {m}: " + "  ".join(f"{v} {diff(a, b, *[f'{v}:{m}@chain'] * 2)}" for v in VIEWS))

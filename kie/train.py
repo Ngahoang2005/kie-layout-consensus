@@ -65,6 +65,7 @@ def parse_args(argv=None):
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
     p.add_argument("--mean_eval", default="", help="comma list of views whose predictions are averaged over recuts, and over dropout")
+    p.add_argument("--mean_kinds", default="cut,drop", help="what varies between the passes: cut, cut10, cut50 (rates), drop")
     p.add_argument("--soft", action="store_true", help="--semi pseudo learns the mean probabilities in the label sets, not the sets")
     p.add_argument("--noise_draws", type=int, default=5)
     p.add_argument("--paths", action="store_true", help="also decode over words (kie/paths.py): view@word, @chain, @layout")
@@ -187,7 +188,7 @@ MEAN_SIZES = (1, 5, 20)
 def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cut", "drop")):
     """One prediction per page from the mean probability over several passes of the same model.
 
-    "v:cut5@chain" averages the boxes of view v and 4 random recuts of them; "v:drop5@chain" keeps the
+    "v:cut5@chain" averages the boxes of view v and 4 random recuts of them ("v:cut10x5": rate 10%); "v:drop5@chain" keeps the
     boxes and averages a plain pass and 4 passes with dropout. Nothing but the boxes of v is used.
     """
     out, rng = {}, random.Random(999)
@@ -203,7 +204,7 @@ def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cu
             for kind in kinds:
                 total, draws = 0, random.Random(f"{doc}|{view}")
                 for k in range(1, max(MEAN_SIZES) + 1):
-                    name = f"{view}_cut" if kind == "cut" and k > 1 else view
+                    name = f"{view}_{kind}" if kind != "drop" and k > 1 else view
                     batch = to_device(collate([it], [name], pad_id, draws), device)
                     model.train(kind == "drop" and k > 1)
                     with autocast(device):
@@ -213,7 +214,7 @@ def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cu
                     if k in MEAN_SIZES:
                         y = best_path((total / k + 1e-9).log(), same, table)
                         found = decode([labels[c] for c in to_tokens(y, first, n)[1:]], offset=1)
-                        out.setdefault(f"{view}:{kind}{k}@chain", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
+                        out.setdefault(f"{view}:{kind}{'x' if kind[-1].isdigit() else ''}{k}@chain", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
     model.eval()
     return out
 
@@ -404,7 +405,7 @@ def main(argv=None):
     counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans,
                       train if a.paths else None, probs)
     if a.mean_eval:
-        counts.update(evaluate_mean(model, test, labels, tok.pad_token_id, device, train, a.mean_eval.split(",")))
+        counts.update(evaluate_mean(model, test, labels, tok.pad_token_id, device, train, a.mean_eval.split(","), a.mean_kinds.split(",")))
     if head:
         counts.update(evaluate_links(model, head, compat, test, labels, tok.pad_token_id, device, spans=spans))
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],
