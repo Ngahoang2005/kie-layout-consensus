@@ -38,8 +38,10 @@ from functools import partial
 from .channel import union
 
 CUT_RATES = tuple(f"{base}_cut{rate}" for base in ("segment", "word", "ocr", "paddle") for rate in (10, 50))  # in percent
+FLIPS = tuple(f"{base}_flip" for base in ("segment", "word", "ocr", "paddle"))
+POOLS = tuple(f"{kind}_{base}" for base in ("segment", "word", "ocr", "paddle") for kind in ("pool8", "pool20", "pair", "pairc"))
 TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
-              "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", *CUT_RATES, "ocr_word", "paddle_word", "doctr_word",
+              "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", *CUT_RATES, *FLIPS, *POOLS, "ocr_word", "paddle_word", "doctr_word",
               "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
 RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", *CUT_RATES, "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
@@ -137,6 +139,11 @@ def cut_view(doc, rng=None, engine="ocr", rate=0.3):
     """Each gap inside a box is cut, and each one between close neighbours on a line joined, with this rate."""
     rng = rng or random
     return recut_boxes(doc, engine, lambda i: rng.random() < rate)
+
+
+def flip_view(doc, rng=None, engine="ocr"):
+    """Boxes where the gaps before the words in doc["flip"] change, see kie/regroup.py."""
+    return recut_boxes(doc, engine, lambda i: i in doc["flip"])
 
 
 def probe_view(doc, rng=None, engine="ocr"):
@@ -289,6 +296,23 @@ _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noi
 
 
 _BUILDERS.update({name: partial(cut_view, engine=name.split("_")[0], rate=int(name[-2:]) / 100) for name in CUT_RATES})
+_BUILDERS.update({name: partial(flip_view, engine=name.split("_")[0]) for name in FLIPS})
+
+
+# a pool is the boxes of its base view to everything that asks for one box per word, see groupings()
+_BUILDERS.update({name: _BUILDERS[name.split("_")[1]] for name in POOLS})
+
+
+def groupings(name):
+    """The views whose boxes a word gets at the same time: one, or for a pool the base view and its random recuts.
+
+    pair_v is the control without uncertainty: v and the box of the word itself; pairc_v cuts v, for training."""
+    if name not in POOLS:
+        return [name]
+    kind, base = name.split("_")
+    if kind.startswith("pair"):
+        return [base + "_cut" * (kind == "pairc"), "word"]
+    return [base] + [f"{base}_cut"] * (int(kind[4:]) - 1)
 
 
 def build_view(doc, name, rng=None):

@@ -518,3 +518,44 @@ def test_soft_targets_follow_the_words():
 def test_cut_views_exist_for_segments_and_words():
     from kie.views import _BUILDERS, VIEWS
     assert {"segment_cut", "word_cut"} <= set(VIEWS) <= set(_BUILDERS)
+
+
+def test_regroup_rules_choose_the_right_gaps():
+    from kie.regroup import RULES, gaps
+    # O, B, I, B, unsure between I and O
+    p = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 1, 0], [.5, 0, .5]], float)
+    inside, border = gaps(p)
+    assert inside.tolist() == [0, 0, 1, 0, .5] and border[1] == 1 and border[3] == 1 and border[4] == .5
+    draw = lambda name, edges: set().union(*(RULES[name](p, edges, random.Random(s), 2) for s in range(40)))
+    wrong = [False, False, True, False, False]
+    assert {1, 2, 3} <= draw("post", wrong) and not draw("post", [False, True, False, True, True]) & {1, 2, 3}
+    assert draw("unsure", wrong) == {4}
+    assert draw("against", wrong) == set() and {1, 2, 3} <= draw("against", [False, True, False, True, True])
+
+
+def test_several_boxes_in_one_pass():
+    import copy
+    from transformers import LayoutLMv3Config, LayoutLMv3ForTokenClassification
+    from kie.model import several_boxes, view_logits
+    torch.manual_seed(0)
+    c = LayoutLMv3Config(vocab_size=50, hidden_size=48, num_hidden_layers=2, num_attention_heads=4, intermediate_size=64, coordinate_size=8,
+                         shape_size=8, input_size=32, patch_size=16, num_labels=3, has_relative_attention_bias=True, has_spatial_attention_bias=True)
+    plain = LayoutLMv3ForTokenClassification(c).eval()
+    lo, size = torch.randint(0, 500, (2, 3, 6, 2)), torch.randint(1, 400, (2, 3, 6, 2))
+    box = torch.cat([lo, lo + size], -1)
+    batch = {"input_ids": torch.randint(3, 50, (3, 6)), "attention_mask": torch.ones(3, 6, dtype=torch.long),
+             "pixel_values": torch.randn(3, 3, 32, 32), "bbox": box}
+    want = view_logits(plain, batch)
+    for learn in (False, True):
+        model = several_boxes(copy.deepcopy(plain), learn)
+        assert torch.allclose(view_logits(model, batch), want, atol=1e-5)
+        same = batch | {"groups": box.unsqueeze(3).expand(-1, -1, -1, 4, -1)}
+        assert torch.allclose(view_logits(model, same), want, atol=1e-5)
+        mixed = batch | {"groups": torch.stack([box, box.flip(2).clone()], 3)}
+        got = view_logits(model, mixed)
+        assert not torch.allclose(got, want, atol=1e-3)
+        twin = copy.deepcopy(model)
+        with torch.no_grad():
+            for p in model.parameters():
+                p.zero_()
+        assert torch.allclose(view_logits(twin, mixed), got, atol=1e-5)  # a copy does not use the tables of the original

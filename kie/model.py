@@ -35,9 +35,51 @@ def extend_positions(model, max_len):
     return model
 
 
-def build_model(name, labels, max_len):
+def several_boxes(model, learn=False):
+    """Let a LayoutLMv3 word have several boxes at once (batch["groups"]), in one pass.
+
+    Box embeddings and the spatial attention bias are averaged over the boxes. With one box, or the same
+    box repeated, nothing changes. With learn=True the embeddings are weighted by a softmax over a linear
+    score of the box, which starts uniform.
+    """
+    emb, enc = model.layoutlmv3.embeddings, model.layoutlmv3.encoder
+
+    # new classes, not patched instances: a deep copy of the model (the averaged teacher) must use its own tables
+    class Embeddings(type(emb)):
+        groups = None
+
+        def calculate_spatial_position_embeddings(self, bbox):
+            one = super().calculate_spatial_position_embeddings
+            if self.groups is None:
+                return one(bbox)
+            each = torch.stack([one(g) for g in self.groups.unbind(2)], 2)
+            if not hasattr(self, "box_score"):
+                return each.mean(2)
+            return (each * self.box_score(each).softmax(2)).sum(2)
+
+    class Encoder(type(enc)):
+        groups = None
+
+        def _cal_2d_pos_emb(self, bbox):
+            one = super()._cal_2d_pos_emb
+            if self.groups is None:
+                return one(bbox)
+            n, total = self.groups.shape[1], 0
+            for g in self.groups.unbind(2):
+                total = total + one(torch.cat([g, bbox[:, n:].to(g.dtype)], 1))
+            return total / self.groups.shape[2]
+
+    emb.__class__, enc.__class__ = Embeddings, Encoder
+    if learn:
+        emb.box_score = torch.nn.Linear(model.config.hidden_size, 1, bias=False)
+        torch.nn.init.zeros_(emb.box_score.weight)
+    return model
+
+
+def build_model(name, labels, max_len, learn_boxes=False):
     model = AutoModelForTokenClassification.from_pretrained(name, num_labels=len(labels))
-    return extend_positions(model, max_len)
+    model = extend_positions(model, max_len)
+    return several_boxes(model, learn_boxes) if model.config.model_type == "layoutlmv3" else model
 
 
 def view_logits(model, batch, states=False):
@@ -48,7 +90,12 @@ def view_logits(model, batch, states=False):
     v, b, n, _ = batch["bbox"].shape
     rep = lambda x: x.unsqueeze(0).expand(v, *x.shape).reshape(v * b, *x.shape[1:])
     image = {"pixel_values": rep(batch["pixel_values"])} if model.config.model_type == "layoutlmv3" else {}
+    pooled = (model.layoutlmv3.embeddings, model.layoutlmv3.encoder) if "groups" in batch else ()
+    for part in pooled:
+        part.groups = batch["groups"].reshape(v * b, n, -1, 4)
     out = model(input_ids=rep(batch["input_ids"]), attention_mask=rep(batch["attention_mask"]), **image, bbox=batch["bbox"].reshape(v * b, n, 4), output_hidden_states=states)
+    for part in pooled:
+        part.groups = None
     logits = out.logits[:, :n].reshape(v, b, n, -1)
     return (logits, out.hidden_states[-1][:, :n].reshape(v, b, n, -1)) if states else logits
 

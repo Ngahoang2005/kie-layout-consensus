@@ -8,7 +8,7 @@ import torch
 from PIL import Image
 
 from .links import span_targets
-from .views import build_view
+from .views import build_view, groupings
 
 OCR_DIR = Path(__file__).resolve().parents[1] / "ocr"  # a data folder may hold its own ocr/
 OCR_FILES = {"ocr": "tesseract_lines.json", "paddle": "paddle_lines.json", "easyocr": "easyocr_lines.json",
@@ -107,7 +107,15 @@ def collate(items, views, pad_id, rng=None):
         views = [views] * len(items)
     n = max(len(it["ids"]) for it in items)
     pad = lambda x, v: x + [v] * (n - len(x))
-    return {
+    sizes = [len(groupings(v)) for vs in views for v in vs]
+    groups = {}
+    if max(sizes) > 1:  # (views, batch, length, boxes per word, 4); fewer boxes are repeated
+        def boxes(it, view):
+            names = groupings(view)
+            got = [pad(boxes_for(it, v, rng), [0, 0, 0, 0]) for v in names]
+            return torch.tensor([got[k % len(got)] for k in range(max(sizes))]).transpose(0, 1)
+        groups["groups"] = torch.stack([torch.stack([boxes(it, vs[k]) for it, vs in zip(items, views)]) for k in range(len(views[0]))])
+    return groups | {
         "input_ids": torch.tensor([pad(it["ids"], pad_id) for it in items]),
         "attention_mask": torch.tensor([pad([1] * len(it["ids"]), 0) for it in items]),
         "labels": torch.tensor([pad(it["labels"], -100) for it in items]),

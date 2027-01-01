@@ -21,6 +21,7 @@ from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
+from .regroup import RULES
 from .semi import MEMORY, METHODS, SelfTraining, allowed_loss, mask_words, soft_loss, soft_tokens, word_sets_to_tokens
 from .swap import Page, gold_page, swapped_item
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
@@ -64,6 +65,7 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
+    p.add_argument("--learn_boxes", action="store_true", help="learn the weight of each box where a word has several (pool views)")
     p.add_argument("--mean_eval", default="", help="comma list of views whose predictions are averaged over recuts, and over dropout")
     p.add_argument("--mean_kinds", default="cut,drop", help="what varies between the passes: cut, cut10, cut50 (rates), drop")
     p.add_argument("--soft", action="store_true", help="--semi pseudo learns the mean probabilities in the label sets, not the sets")
@@ -181,7 +183,7 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     return out
 
 
-MEAN_SIZES = (1, 5, 20)
+MEAN_SIZES = (1, 3, 5, 20)
 
 
 @torch.no_grad()
@@ -189,7 +191,9 @@ def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cu
     """One prediction per page from the mean probability over several passes of the same model.
 
     "v:cut5@chain" averages the boxes of view v and 4 random recuts of them ("v:cut10x5": rate 10%); "v:drop5@chain" keeps the
-    boxes and averages a plain pass and 4 passes with dropout. Nothing but the boxes of v is used.
+    boxes and averages a plain pass and 4 passes with dropout. "sure" weights random recuts by how sure
+    each pass is of a word; "post", "unsure" and "against" choose the cuts from the passes so far
+    (kie/regroup.py). Nothing but the boxes of v is used.
     """
     out, rng = {}, random.Random(999)
     for view in views:
@@ -202,19 +206,32 @@ def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cu
             n, doc = len(it["ids"]), it["doc"]["uid"]
             gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
             for kind in kinds:
-                total, draws = 0, random.Random(f"{doc}|{view}")
+                passes = []
+                total, weight, draws = 0, 0, random.Random(f"{doc}|{view}")
                 for k in range(1, max(MEAN_SIZES) + 1):
-                    name = f"{view}_{kind}" if kind != "drop" and k > 1 else view
+                    name = view if k == 1 or kind == "drop" else f"{view}_cut" if kind == "sure" else f"{view}_{kind}"
+                    if k > 1 and kind in RULES:
+                        edges = boxes_for(it, view)
+                        edges = [False] + [edges[a] != edges[b] for a, b in zip(first, first[1:])]
+                        it["doc"]["flip"], name = RULES[kind]((total / weight).numpy(), edges, draws, k), f"{view}_flip"
                     batch = to_device(collate([it], [name], pad_id, draws), device)
                     model.train(kind == "drop" and k > 1)
                     with autocast(device):
                         logits = view_logits(model, batch)
                     first, same = words_of(it, batch["bbox"][0, 0].tolist())
-                    total = total + logits[0, 0].float().softmax(-1)[first].double().cpu()
+                    p = logits[0, 0].float().softmax(-1)[first].double().cpu()
+                    w = p.max(1, keepdim=True).values ** 4 if kind == "sure" else 1.0
+                    total, weight = total + w * p, weight + w
+                    if kind == "cut":  # the best pass of the page, picked with the gold labels: a ceiling, not a method
+                        y = best_path((p + 1e-9).log(), same, table)
+                        found = decode([labels[c] for c in to_tokens(y, first, n)[1:]], offset=1)
+                        passes.append(doc_counts(found, gold, it["multi"], it["seg"]))
                     if k in MEAN_SIZES:
-                        y = best_path((total / k + 1e-9).log(), same, table)
+                        y = best_path((total / weight + 1e-9).log(), same, table)
                         found = decode([labels[c] for c in to_tokens(y, first, n)[1:]], offset=1)
                         out.setdefault(f"{view}:{kind}{'x' if kind[-1].isdigit() else ''}{k}@chain", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
+                if passes:
+                    out.setdefault(f"{view}:best{len(passes)}@chain", []).append(max(passes, key=lambda c: scores([c])["f1"]))
     model.eval()
     return out
 
@@ -284,7 +301,7 @@ def main(argv=None):
     prep = lambda docs: [dict(encode(d, tok, labels, a.max_len), image=load_image(a.data, d)) for d in docs]
     train, test = prep(train), prep(test)
 
-    model = build_model(a.model, labels, a.max_len).to(device)
+    model = build_model(a.model, labels, a.max_len, a.learn_boxes).to(device)
     decay = [p for n, p in model.named_parameters() if p.ndim > 1]
     rest = [p for n, p in model.named_parameters() if p.ndim <= 1]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": rest, "weight_decay": 0.0}], lr=a.lr)
