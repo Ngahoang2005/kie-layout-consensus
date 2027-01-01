@@ -491,3 +491,15 @@ def test_swap_replaces_doubtful_bands_only(tmp_path):
     assert blue > 200 > r
     same, _, _ = swap(page, [donor], 0.0, "doubt", random.Random(0))
     assert np.allclose([s["box"] for s in same["document"]], page.boxes) and same["img"]["height"] == a["img"]["height"]
+
+
+def test_marginal_labels_average_over_groupings():
+    from scripts.make_sets import marginal_labels, marginal_views
+    table = np.zeros((3, 3), "float32")
+    table[0, 2] = -9  # I never follows O
+    one = np.array([[.5, .4, .1], [.45, .1, .45]])
+    two = np.array([[.1, .8, .1], [.3, .1, .6]])
+    assert marginal_labels([one], table).tolist() == [0, 0]
+    assert marginal_labels([one, two, two], table).tolist() == [1, 2]
+    saved = {("ocr", 0): 1, ("ocr_cut", 0): 2, ("ocr_cut", 1): 3}
+    assert marginal_views(lambda m, s, v: saved[v]) == [1, 2, 3]

@@ -12,11 +12,29 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kie.metric import decode  # noqa: E402
+from kie.metric import decode, doc_counts, scores  # noqa: E402
+from kie.paths import best_path  # noqa: E402
 from kie.semi import allowed_labels  # noqa: E402
 from scripts.pseudo_labels import CUTS, DROPS, PROBES, VIEWS, boundary, types  # noqa: E402
+
+
+def marginal_views(prob):
+    """The engine's boxes and every random recut that was saved."""
+    out = [prob("v3", 0, VIEWS[0])]
+    while True:
+        try:
+            out.append(prob("v3", 0, ("ocr_cut", len(out) - 1)))
+        except KeyError:
+            return out
+
+
+def marginal_labels(views, table):
+    """Labels decoded from the mean probability over the groupings, not from one of them."""
+    logp = torch.from_numpy(np.log(np.mean(views, 0) + 1e-9)).double()
+    return np.array(best_path(logp, [False] * len(logp), torch.from_numpy(table).double()[None]))
 
 
 def votes(name, prob, models, seeds):
@@ -24,6 +42,7 @@ def votes(name, prob, models, seeds):
     return {"confidence": lambda: [prob("v3", 0, VIEWS[0])],
             "engines": lambda: [prob("v3", 0, v) for v in VIEWS],
             "recuts": lambda: [prob("v3", 0, v) for v in CUTS],
+            "marginal": lambda: marginal_views(prob),
             "probes": lambda: [prob("v3", 0, v) for v in PROBES],
             "dropout": lambda: [prob("v3", 0, v) for v in DROPS],
             "seeds": lambda: [prob("v3", s, VIEWS[0]) for s in seeds],
@@ -76,6 +95,8 @@ def main():
     ap.add_argument("--boundary", default="engines")
     ap.add_argument("--type", default="models")
     ap.add_argument("--keep", type=float, default=0.7, help="share of boundaries, of types and of outside words that is kept")
+    ap.add_argument("--label", default="single", choices=("single", "chain", "marginal"),
+                    help="labels from the engine's boxes, the same decoded over words, or decoded from the mean over all saved recuts")
     ap.add_argument("--whole", action="store_true", help="keep or drop whole entities instead of boundary and type apart")
     ap.add_argument("--seen", action="store_true", help="allow the labels seen in the passes of --boundary (recuts, probes, dropout)")
     ap.add_argument("--out", required=True)
@@ -95,7 +116,10 @@ def main():
             get = lambda name: votes(name, prob, sorted(z), sorted(z["v3"]))
             passes = {"recuts": CUTS, "probes": PROBES, "dropout": DROPS}.get(a.boundary, VIEWS[:1])
             seen = seen_sets([t[f"{uid}|{v[0]}|{v[1]}|y"] for v in passes], names) if a.seen else None
-            pages.append((fold, uid, t[f"{uid}|gold"], seen, (t[f"{uid}|ocr|0|y"], names, get(a.boundary), get(a.type))))
+            y = t[f"{uid}|ocr|0|y"]
+            if a.label != "single":
+                y = marginal_labels(get("marginal" if a.label == "marginal" else "confidence"), t["ocr|table"])
+            pages.append((fold, uid, t[f"{uid}|gold"], seen, (y, names, get(a.boundary), get(a.type))))
     # the cut is a rank, so that every rule keeps the same amount: averaged votes are less confident
     found = [check_scores(*args) for *_, args in pages]
     spans, cut = np.array([x for f in found for x in f[0]]), lambda v: np.quantile(v, 1 - a.keep)
@@ -109,6 +133,9 @@ def main():
         right += s[np.arange(len(s)), gold][some].sum()
     for fold, by_page in sets.items():
         np.savez_compressed(Path(a.out) / f"fold{fold}.npz", **by_page)
+    spans_of = lambda y, names: set(decode([names[i] for i in y]))
+    f1 = scores([doc_counts(spans_of(args[0], args[1]), spans_of(gold, args[1])) for _, _, gold, _, args in pages])
+    print(f"{a.label} labels: F1 {f1['f1']:.2f}, precision {f1['precision']:.2f}, recall {f1['recall']:.2f}")
     print(f"{a.boundary}/{a.type}{' whole' if a.whole else ' seen' if a.seen else ''}: {100 * limited / words:.1f}% of words limited, {100 * one / words:.1f}% to one label, "
           f"gold inside the set for {100 * right / max(limited, 1):.1f}%")
 

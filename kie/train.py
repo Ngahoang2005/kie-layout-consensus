@@ -133,6 +133,8 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
                 first, same = words_of(it, boxes_for(it, "ocr" if setting.startswith(("ocr_probe", "ocr_drop")) else setting, rng))
                 stats.append(([it["labels"][i] for i in first], same))
             tables = [t.double() for t in transitions(stats, len(labels))]
+            if probs is not None:
+                probs[f"{setting}|table"] = tables[1][0].numpy().astype("float32")
         rates = {m: m.p for m in model.modules() if isinstance(m, torch.nn.Dropout)}
         if setting.startswith("ocr_drop") and setting != "ocr_drop":
             for m in rates:
