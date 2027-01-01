@@ -503,3 +503,18 @@ def test_marginal_labels_average_over_groupings():
     assert marginal_labels([one, two, two], table).tolist() == [1, 2]
     saved = {("ocr", 0): 1, ("ocr_cut", 0): 2, ("ocr_cut", 1): 3}
     assert marginal_views(lambda m, s, v: saved[v]) == [1, 2, 3]
+
+
+def test_soft_targets_follow_the_words():
+    from kie.semi import soft_loss, soft_tokens
+    q = torch.tensor([[.2, .5, .3], [1., 0, 0]])
+    t = soft_tokens(q, [-1, 0, 0, 1])
+    assert t[0].sum() == 0 and torch.allclose(t[1], q[0])
+    assert torch.allclose(t[2], torch.tensor([.2, 0, .8])) and torch.allclose(t[3], q[1])
+    good = soft_loss((t + 1e-9).log(), t, torch.tensor([False, True, True, True]))
+    assert good < soft_loss(torch.zeros(4, 3), t, torch.tensor([False, True, True, True]))
+
+
+def test_cut_views_exist_for_segments_and_words():
+    from kie.views import _BUILDERS, VIEWS
+    assert {"segment_cut", "word_cut"} <= set(VIEWS) <= set(_BUILDERS)

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from .channel import Channel
@@ -20,7 +21,7 @@ from .metric import decode, doc_counts, scores
 from .links import LinkHead, bio_evidence, compatibility, gold_parent_logits, link_accuracy, link_loss, mean_field
 from .model import build_model, consensus_loss, consensus_predict, view_logits
 from .paths import best_path, to_tokens, transitions, words_of
-from .semi import MEMORY, METHODS, SelfTraining, allowed_loss, mask_words, word_sets_to_tokens
+from .semi import MEMORY, METHODS, SelfTraining, allowed_loss, mask_words, soft_loss, soft_tokens, word_sets_to_tokens
 from .swap import Page, gold_page, swapped_item
 from .views import RANDOM_VIEWS, TRAIN_ONLY_VIEWS, VIEWS, word_view
 
@@ -63,6 +64,8 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="use only the first N train and test pages (smoke test)")
     p.add_argument("--eval", default=",".join(EVAL_SETTINGS), help="comma list of test views; a+b combines views")
+    p.add_argument("--mean_eval", default="", help="comma list of views whose predictions are averaged over recuts, and over dropout")
+    p.add_argument("--soft", action="store_true", help="--semi pseudo learns the mean probabilities in the label sets, not the sets")
     p.add_argument("--noise_draws", type=int, default=5)
     p.add_argument("--paths", action="store_true", help="also decode over words (kie/paths.py): view@word, @chain, @layout")
     p.add_argument("--save_spans", action="store_true", help="keep predicted entities, for scripts/error_report.py")
@@ -177,6 +180,44 @@ def evaluate(model, items, labels, pad_id, device, settings=EVAL_SETTINGS, noise
     return out
 
 
+MEAN_SIZES = (1, 5, 20)
+
+
+@torch.no_grad()
+def evaluate_mean(model, items, labels, pad_id, device, train, views, kinds=("cut", "drop")):
+    """One prediction per page from the mean probability over several passes of the same model.
+
+    "v:cut5@chain" averages the boxes of view v and 4 random recuts of them; "v:drop5@chain" keeps the
+    boxes and averages a plain pass and 4 passes with dropout. Nothing but the boxes of v is used.
+    """
+    out, rng = {}, random.Random(999)
+    for view in views:
+        stats = []
+        for it in train:
+            first, same = words_of(it, boxes_for(it, view, rng))
+            stats.append(([it["labels"][i] for i in first], same))
+        table = transitions(stats, len(labels))[1].double()
+        for it in items:
+            n, doc = len(it["ids"]), it["doc"]["uid"]
+            gold = decode([labels[y] for y in it["labels"][1:n]], offset=1)
+            for kind in kinds:
+                total, draws = 0, random.Random(f"{doc}|{view}")
+                for k in range(1, max(MEAN_SIZES) + 1):
+                    name = f"{view}_cut" if kind == "cut" and k > 1 else view
+                    batch = to_device(collate([it], [name], pad_id, draws), device)
+                    model.train(kind == "drop" and k > 1)
+                    with autocast(device):
+                        logits = view_logits(model, batch)
+                    first, same = words_of(it, batch["bbox"][0, 0].tolist())
+                    total = total + logits[0, 0].float().softmax(-1)[first].double().cpu()
+                    if k in MEAN_SIZES:
+                        y = best_path((total / k + 1e-9).log(), same, table)
+                        found = decode([labels[c] for c in to_tokens(y, first, n)[1:]], offset=1)
+                        out.setdefault(f"{view}:{kind}{k}@chain", []).append(doc_counts(found, gold, it["multi"], it["seg"]))
+    model.eval()
+    return out
+
+
 @torch.no_grad()
 def evaluate_links(model, head, compat, items, labels, pad_id, device, betas=(0.0, 0.5, 1.0, 2.0), spans=None):
     """Retype the tagger's spans on the segment view. beta 0 uses each span on its own.
@@ -265,6 +306,9 @@ def main(argv=None):
             sets = np.load(a.pseudo.format(fold=a.fold))
             pool = [dict(it, allowed=word_sets_to_tokens(sets[it["doc"]["uid"]].tolist(), it["word_of"])) for it in pool
                     if it["doc"]["uid"] in sets]
+            if a.soft:
+                for it in pool:
+                    it["soft"] = soft_tokens(torch.from_numpy(sets[it["doc"]["uid"] + "|q"]).float(), it["word_of"])
             if a.swap:
                 judge = np.load(a.swap_judge.format(fold=a.fold)) if a.swap_judge else sets
                 for it in pool:
@@ -310,6 +354,9 @@ def main(argv=None):
             out, states = view_logits(model, strong, states=True)
         if a.semi in ("pseudo", "labelled"):
             n = valid.shape[1]
+            if a.soft:
+                q = torch.stack([F.pad(it["soft"], (0, 0, 0, n - len(it["soft"]))) for it in items]).to(device)
+                return soft_loss(out[0], q, valid), 1.0
             full = [True] * len(labels)
             allowed = torch.tensor([it["allowed"] + [full] * (n - len(it["allowed"])) for it in items], device=device)
             return allowed_loss(out[0], allowed, valid), (~allowed.all(-1) & valid).sum().item() / valid.sum().item()
@@ -356,6 +403,8 @@ def main(argv=None):
     probs = {} if a.save_probs and a.paths else None
     counts = evaluate(model, test, labels, tok.pad_token_id, device, a.eval.split(","), a.noise_draws, spans,
                       train if a.paths else None, probs)
+    if a.mean_eval:
+        counts.update(evaluate_mean(model, test, labels, tok.pad_token_id, device, train, a.mean_eval.split(",")))
     if head:
         counts.update(evaluate_links(model, head, compat, test, labels, tok.pad_token_id, device, spans=spans))
     result = {"args": vars(a), "train_seconds": train_seconds, "peak_gpu_gb": peak, "uids": [t["doc"]["uid"] for t in test],

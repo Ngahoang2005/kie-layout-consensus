@@ -33,6 +33,24 @@ def allowed_loss(logits, allowed, valid):
     return loss.sum() / valid.sum().clamp(min=1)
 
 
+def soft_tokens(q, word_of):
+    """Word probabilities (words, labels) to tokens: the rest of a word cannot begin an entity. Zero off the words."""
+    inside = q.clone()
+    inside[:, 2::2] += q[:, 1::2]
+    inside[:, 1::2] = 0
+    out = torch.zeros(len(word_of), q.shape[1])
+    for i, w in enumerate(word_of):
+        if w >= 0:
+            out[i] = (inside if i and word_of[i - 1] == w else q)[w]
+    return out
+
+
+def soft_loss(logits, q, valid):
+    """Cross entropy against fixed probabilities, mean over valid tokens."""
+    loss = -(q * logits.float().log_softmax(-1)).sum(-1)
+    return loss.masked_fill(~valid, 0.0).sum() / valid.sum().clamp(min=1)
+
+
 def one_label(y, n_labels, keep):
     """Allowed sets with only y where keep, and no constraint elsewhere."""
     return F.one_hot(y, n_labels).bool() | ~keep.unsqueeze(-1)

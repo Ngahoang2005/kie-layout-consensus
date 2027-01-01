@@ -107,7 +107,7 @@ def main():
             seed, fold = f.parts[-2].split("_fold")
             folds[fold][m][int(seed[4:])] = dict(np.load(f))
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    pages = []
+    pages, soft = [], {}
     for fold, z in folds.items():
         t = z["v3"][0]
         names = [str(x) for x in t["labels"]]
@@ -117,6 +117,7 @@ def main():
             passes = {"recuts": CUTS, "probes": PROBES, "dropout": DROPS}.get(a.boundary, VIEWS[:1])
             seen = seen_sets([t[f"{uid}|{v[0]}|{v[1]}|y"] for v in passes], names) if a.seen else None
             y = t[f"{uid}|ocr|0|y"]
+            soft[fold, uid] = get("marginal" if a.label == "marginal" else "confidence")
             if a.label != "single":
                 y = marginal_labels(get("marginal" if a.label == "marginal" else "confidence"), t["ocr|table"])
             pages.append((fold, uid, t[f"{uid}|gold"], seen, (y, names, get(a.boundary), get(a.type))))
@@ -124,11 +125,13 @@ def main():
     found = [check_scores(*args) for *_, args in pages]
     spans, cut = np.array([x for f in found for x in f[0]]), lambda v: np.quantile(v, 1 - a.keep)
     cuts = (cut(spans[:, 0]), cut(spans[:, 1]), cut(np.concatenate([f[1] for f in found])), cut(spans.prod(1)) if a.whole else None)
+    mean = {uid: np.mean(views, 0).astype("float32") for uid, views in soft.items()}
     sets, limited, one, right, words = defaultdict(dict), 0, 0, 0, 0
     for fold, uid, gold, seen, args in pages:
         s = sets[fold][uid] = seen if a.seen else word_sets(*args, *cuts)
         some = ~s.all(1)
         sets[fold][uid + "|y"] = np.asarray(args[0], "int8")  # the teacher's labels, for the bands of kie/swap.py
+        sets[fold][uid + "|q"] = mean[fold, uid]  # for --soft
         words, limited, one = words + len(s), limited + some.sum(), one + (s.sum(1) == 1).sum()
         right += s[np.arange(len(s)), gold][some].sum()
     for fold, by_page in sets.items():

@@ -38,9 +38,9 @@ from functools import partial
 from .channel import union
 
 TEST_VIEWS = ("segment", "word", "line", "noisy", "ocr", "paddle", "easyocr", "doctr", "split", "jitter", "merge", "ocr_group", "paddle_group",
-              "ocr_cut", "paddle_cut", "doctr_cut", "ocr_word", "paddle_word", "doctr_word",
+              "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", "ocr_word", "paddle_word", "doctr_word",
               "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
-RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
+RANDOM_VIEWS = ("noisy", "split", "jitter", "merge", "ocr_cut", "paddle_cut", "doctr_cut", "segment_cut", "word_cut", "ocr_probe", "ocr_drop", "ocr_drop20", "ocr_drop30")
 TRAIN_ONLY_VIEWS = ("boundary", "random_boundary", "channel")
 VIEWS = TEST_VIEWS + TRAIN_ONLY_VIEWS
 BOUNDARY_RATE = 0.5
@@ -156,7 +156,8 @@ def probe_view(doc, rng=None, engine="ocr"):
 
 def recut_boxes(doc, engine, flip):
     """Engine boxes where the gap before word i changes (cut or joined) if flip(i)."""
-    words, boxes, out, start = word_view(doc), ocr_view(doc, engine=engine), [], 0
+    words, out, start = word_view(doc), [], 0
+    boxes = _BUILDERS[engine](doc)  # an engine, or the annotated segments, or single words
     for i in range(1, len(words) + 1):
         if i < len(words):
             a, b = words[i - 1], words[i]
@@ -281,6 +282,7 @@ _BUILDERS = {"segment": segment_view, "word": word_view, "line": line_view, "noi
              "ocr_word": partial(ocr_view, engine="ocr_word"), "paddle_word": partial(ocr_view, engine="paddle_word"),
              "doctr_word": partial(ocr_view, engine="doctr_word"),
              "ocr_probe": probe_view, "ocr_drop": ocr_view, "ocr_drop20": ocr_view, "ocr_drop30": ocr_view, "ocr_cut": cut_view, "paddle_cut": partial(cut_view, engine="paddle"), "doctr_cut": partial(cut_view, engine="doctr"),
+             "segment_cut": partial(cut_view, engine="segment"), "word_cut": partial(cut_view, engine="word"),
               "channel": channel_view, "split": split_view, "jitter": jitter_view, "merge": merge_view,
              "boundary": boundary_view, "random_boundary": random_boundary_view}
 
