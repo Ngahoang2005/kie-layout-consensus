@@ -123,7 +123,7 @@ def main():
             pages.append((fold, uid, t[f"{uid}|gold"], seen, (y, names, get(a.boundary), get(a.type))))
     # the cut is a rank, so that every rule keeps the same amount: averaged votes are less confident
     found = [check_scores(*args) for *_, args in pages]
-    spans, cut = np.array([x for f in found for x in f[0]]), lambda v: np.quantile(v, 1 - a.keep)
+    spans, cut = np.array([x for f in found for x in f[0]]), lambda v: np.quantile(v, 1 - a.keep) if len(v) else 0.0
     cuts = (cut(spans[:, 0]), cut(spans[:, 1]), cut(np.concatenate([f[1] for f in found])), cut(spans.prod(1)) if a.whole else None)
     mean = {uid: np.mean(views, 0).astype("float32") for uid, views in soft.items()}
     sets, limited, one, right, words = defaultdict(dict), 0, 0, 0, 0
