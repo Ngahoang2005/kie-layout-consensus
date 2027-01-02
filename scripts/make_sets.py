@@ -99,13 +99,17 @@ def main():
                     help="labels from the engine's boxes, the same decoded over words, or decoded from the mean over all saved recuts")
     ap.add_argument("--whole", action="store_true", help="keep or drop whole entities instead of boundary and type apart")
     ap.add_argument("--seen", action="store_true", help="allow the labels seen in the passes of --boundary (recuts, probes, dropout)")
+    ap.add_argument("--view", default="ocr", help="view of the single pass")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     folds = defaultdict(lambda: defaultdict(dict))
     for m in ("v3", "lilt", "layoutlm"):
         for f in sorted(Path(a.root).glob(f"{m}_{a.frac}/seed*_fold*/unlabelled.npz")):
             seed, fold = f.parts[-2].split("_fold")
-            folds[fold][m][int(seed[4:])] = dict(np.load(f))
+            z = dict(np.load(f))
+            if a.view != "ocr":  # the single pass is read under the name of the engine's boxes
+                z.update({k.replace(f"{a.view}|", "ocr|", 1): x for k, x in z.items() if f"{a.view}|" in k})
+            folds[fold][m][int(seed[4:])] = z
     Path(a.out).mkdir(parents=True, exist_ok=True)
     pages, soft = [], {}
     for fold, z in folds.items():

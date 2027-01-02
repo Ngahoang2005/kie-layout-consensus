@@ -64,6 +64,14 @@ def main():
         for n in (f"views_{f}", views, cuts):
             compare((n, "pool20_{}"), (n, "{}"))
             compare((n, "pool20_{}"), (f"soft_word_{f}", "{}"))
+    for f in sorted({n.split("_")[-1] for n in runs if n.startswith("avg_")}):  # scripts/teach.sh
+        for m in ("{}", "pool20_{}"):
+            for a, b in (("avg", "one"), ("avg2", "avg"), ("avg", "views"), ("one", "views")):
+                compare((f"{a}_{f}", m), (f"{b}_{f}", m))
+        for a, b in (("avg", "word1"), ("avg2", "word2")):
+            compare((f"{a}_{f}", "pool20_{}"), (f"{b}_{f}", "{}"))
+        for a, b in (("word1", "word0"), ("word2", "word1")):
+            compare((f"{a}_{f}", "{}"), (f"{b}_{f}", "{}"))
 
 
 if __name__ == "__main__":
