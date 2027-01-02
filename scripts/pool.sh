@@ -30,7 +30,7 @@ for k in $K; do
     mkdir -p "$d"; mv "$O/cuts_few/seed${S}_fold$k/unlabelled.npz" "$d/"; rm -f "$O/cuts_few/seed${S}_fold$k/probs.npz"
   fi
   rm -rf "$T/one"; mkdir -p "$T/one/v3_$F"; cp -r "$d" "$T/one/v3_$F/"
-  python scripts/make_sets.py "$T/one" --frac "$F" --boundary marginal --type marginal --label marginal --out "$T/sets" | head -1
+  python scripts/make_sets.py "$T/one" --frac "$F" --boundary marginal --type marginal --label marginal --out "$T/sets" | sed -n 1p
   soft=(--semi pseudo --soft --pseudo "$T/sets/fold{fold}.npz")
   train soft_cuts "$k" "$F" segment,word,ocr_cut "$B" "${soft[@]}" --mean_eval $B --mean_kinds cut
   train soft_word "$k" "$F" word word "${soft[@]}" --semi_views word,word
